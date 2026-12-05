@@ -133,7 +133,19 @@ void Engine::learn(const PodRequest& req, const PodSlot& slot, bool responded, u
   model_.observe(p, responded ? 1 : 0);
   model_.update(f, n, p, responded ? 1 : 0);
   stats_.learned.add();
-  if (responded) stats_.responses.add();
+  if (responded) {
+    stats_.responses.add();
+    responses_[slot.campaign].fetch_add(1, std::memory_order_relaxed);
+  }
+}
+
+CampaignStats Engine::campaign_stats(uint32_t campaign) const {
+  CampaignStats s;
+  s.impressions = impressions_[campaign].load(std::memory_order_relaxed);
+  s.responses = responses_[campaign].load(std::memory_order_relaxed);
+  s.spent_micros = spent_[campaign].load(std::memory_order_relaxed);
+  s.pace = pace_[campaign].load(std::memory_order_relaxed);
+  return s;
 }
 
 void Engine::tick(uint32_t now) {
@@ -161,10 +173,12 @@ void Engine::tick(uint32_t now) {
     flight_start_.store(now, std::memory_order_relaxed);
     start = now;
     for (size_t i = 0; i < cat.campaigns.size(); ++i) {
-      if (!cat.campaigns[i].auctioned()) continue;
+      impressions_[i].store(0, std::memory_order_relaxed);
+      responses_[i].store(0, std::memory_order_relaxed);
       spent_[i].store(0, std::memory_order_relaxed);
-      pace_[i].store(1.0f, std::memory_order_relaxed);
       last_spent_[i] = 0;
+      if (!cat.campaigns[i].auctioned()) continue;
+      pace_[i].store(1.0f, std::memory_order_relaxed);
       spend_rate_[i] = 0;
     }
     flights_.fetch_add(1, std::memory_order_relaxed);

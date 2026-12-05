@@ -70,12 +70,16 @@ Engine::Engine(std::shared_ptr<const Catalog> catalog, EngineOptions opts)
       freq_(opts.freq_capacity, longest_window(*catalog_)),
       spent_(new std::atomic<int64_t>[catalog_->campaigns.size()]),
       pace_(new std::atomic<float>[catalog_->campaigns.size()]),
+      impressions_(new std::atomic<uint64_t>[catalog_->campaigns.size()]),
+      responses_(new std::atomic<uint64_t>[catalog_->campaigns.size()]),
       house_(house_durations(*catalog_), catalog_->policy.max_pod_s),
       model_(opts.model) {
   const Catalog& cat = *catalog_;
   for (size_t i = 0; i < cat.campaigns.size(); ++i) {
     spent_[i].store(0, std::memory_order_relaxed);
     pace_[i].store(1.0f, std::memory_order_relaxed);
+    impressions_[i].store(0, std::memory_order_relaxed);
+    responses_[i].store(0, std::memory_order_relaxed);
   }
 
   std::vector<int> slot_of(static_cast<size_t>(std::max(1, cat.policy.max_pod_s)) + 1, -1);
@@ -325,8 +329,12 @@ Decision Engine::decide_impl(const PodRequest& req, uint32_t now, bool commit, E
         s.runner.push_back(second_value > 0 ? second : Candidate{0, UINT32_MAX, 0, 0, 0});
         if (ex) {
           for (size_t r : s.bucket_rows) {
-            if (ex->rows[r].creative == best.creative) ex->rows[r].verdict = Verdict::NotChosen;
-            else ex->rows[r].beaten_by = best.campaign;
+            if (ex->rows[r].creative == best.creative) {
+              ex->rows[r].verdict = Verdict::NotChosen;
+            } else {
+              ex->rows[r].beaten_by = best.campaign;
+              ex->rows[r].beat_value_micros = best_value;
+            }
           }
         }
       }
@@ -424,6 +432,7 @@ Decision Engine::decide_impl(const PodRequest& req, uint32_t now, bool commit, E
   for (const PodSlot& sl : d.slots) d.used_categories.push_back(sl.category);
   if (!commit) return d;
   if (req.household && nfresh > 0) freq_.record(req.household, fresh, nfresh);
+  for (const PodSlot& sl : d.slots) impressions_[sl.campaign].fetch_add(1, std::memory_order_relaxed);
   if (skip_budget) stats_.skipped_budget.add(skip_budget);
   if (skip_cap) stats_.skipped_freq_cap.add(skip_cap);
   if (skip_cool) stats_.skipped_cooldown.add(skip_cool);

@@ -89,6 +89,7 @@ struct ExplainRow {
   float response = 0;
   float pace = 1;
   uint32_t beaten_by = UINT32_MAX;  // campaign that took the bucket
+  int64_t beat_value_micros = 0;    // that campaign's value: what this one had to exceed
   int slot = 0;
 };
 
@@ -121,6 +122,14 @@ struct EngineStats {
   metrics::Counter learned;
   metrics::Counter responses;
   metrics::Histogram decide_ns;
+};
+
+// Delivery for one campaign in the current flight.
+struct CampaignStats {
+  uint64_t impressions = 0;
+  uint64_t responses = 0;
+  int64_t spent_micros = 0;
+  float pace = 1;
 };
 
 struct PacingRow {
@@ -168,10 +177,12 @@ class Engine {
   const Catalog& catalog() const { return *catalog_; }
   const FreqStore& freq() const { return freq_; }
   const Ftrl& model() const { return model_; }
+  Ftrl& model() { return model_; }
   EngineStats& stats() { return stats_; }
   bool vcg() const { return opts_.vcg; }
 
   int64_t spent_micros(uint32_t campaign) const { return spent_[campaign].load(std::memory_order_relaxed); }
+  CampaignStats campaign_stats(uint32_t campaign) const;
 
   // Appends engine metrics in Prometheus text format.
   void write_metrics(std::string& out) const;
@@ -216,6 +227,8 @@ class Engine {
   FreqStore freq_;
   std::unique_ptr<std::atomic<int64_t>[]> spent_;
   std::unique_ptr<std::atomic<float>[]> pace_;
+  std::unique_ptr<std::atomic<uint64_t>[]> impressions_;  // this flight
+  std::unique_ptr<std::atomic<uint64_t>[]> responses_;    // this flight
   std::atomic<uint32_t> flight_start_{0};
   // Pacing controller state, touched only by tick().
   std::vector<int64_t> last_spent_;
