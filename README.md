@@ -103,6 +103,14 @@ What that showed, in [docs/analysis.md](docs/analysis.md):
 - The audience forecast barely matters at a one to five minute lead. Most of
   the unused bundles come from splitting the buy by cohort.
 
+```sh
+python3 -m venv venv && venv/bin/pip install -r requirements.txt
+cmake -S . -B build-py -G Ninja -DCMAKE_BUILD_TYPE=Release -DBS_PYTHON=ON \
+  -Dpybind11_DIR=$(venv/bin/python -m pybind11 --cmakedir)
+ninja -C build-py _breakstorm          # puts the module in python/breakstorm/
+cd python && ../venv/bin/python -m pytest -q tests
+```
+
 ```python
 from breakstorm import Catalog, Engine
 eng = Engine(Catalog.from_file("data/catalog_live.json"))
@@ -126,10 +134,31 @@ loop, built so the agent can never change production on its own:
 - Every tool call, proposal, approval and apply is appended to an audit log.
 
 ```sh
-BREAKSTORM_URL=http://127.0.0.1:8040 venv/bin/python -m bsops.server   # stdio MCP server, run from agent/
-venv/bin/python -m bsops list                                          # human side
-venv/bin/python -m bsops approve chg-1a2b3c4d --by giridhar
+cd agent
+BREAKSTORM_URL=http://127.0.0.1:8040 ../venv/bin/python -m bsops.server   # stdio MCP server
+../venv/bin/python -m bsops list                                          # human side
+../venv/bin/python -m bsops approve chg-1a2b3c4d --by giridhar
 ```
+
+For an MCP client that launches servers from a config file:
+
+```json
+{
+  "mcpServers": {
+    "breakstorm-ops": {
+      "command": "/path/to/breakstorm/venv/bin/python",
+      "args": ["-m", "bsops.server"],
+      "cwd": "/path/to/breakstorm/agent",
+      "env": {"BREAKSTORM_URL": "http://127.0.0.1:8040"}
+    }
+  }
+}
+```
+
+Changes and the audit log live in `~/.local/state/bsops` (set `BSOPS_HOME` to move
+them). The approval step only means something if the agent cannot run the
+`bsops` command itself; in a real setup that step would sit behind a sign-in
+the agent does not have, such as a web page or a chat approval.
 
 The tests in `agent/tests` drive a real MCP session against a running server.
 
