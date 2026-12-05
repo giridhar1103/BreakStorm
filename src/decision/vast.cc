@@ -1,5 +1,6 @@
 #include "decision/vast.h"
 
+#include <cmath>
 #include <cstdio>
 
 #include "json/json.h"
@@ -155,6 +156,8 @@ void render_json(const Catalog& cat, const PodRequest& req, const Decision& d, s
   append_number(out, d.scanned);
   out += ",\"cpm_total\":";
   append_number(out, static_cast<double>(d.revenue_micros) / 1000.0);
+  out += ",\"value_total\":";
+  append_number(out, static_cast<double>(d.welfare_micros) / 1000.0);
   out += ",\"decide_us\":";
   append_number(out, static_cast<double>(d.decide_ns / 100) / 10.0);
   out += ",\"slots\":[";
@@ -177,6 +180,14 @@ void render_json(const Catalog& cat, const PodRequest& req, const Decision& d, s
       append_quoted(out, v.category);
       out += ",\"cpm\":";
       append_number(out, static_cast<double>(v.price_micros) / 1000.0);
+      out += ",\"value_cpm\":";
+      append_number(out, static_cast<double>(s.value_micros) / 1000.0);
+      out += ",\"bid_type\":";
+      append_quoted(out, bid_type_name(s.bid_type));
+      if (s.source == SlotSource::Direct) {
+        out += ",\"response\":";
+        append_number(out, std::round(static_cast<double>(s.response) * 1e5) / 1e5);
+      }
     }
     out += "}";
   }
