@@ -1,0 +1,101 @@
+import { api } from "../lib/api";
+import { useOnce } from "../lib/hooks";
+import { fmt } from "../lib/format";
+import { Card, Empty, PageHeader } from "../components/ui";
+import { LineChart } from "../components/LineChart";
+
+type Sizing = {
+  scale: number;
+  tight_capacity: number;
+  safety: { safety: number; paid_fill_pct: number; waste_pct: number }[];
+  forecast: { method: string; lead_s: number; paid_fill_pct: number; waste_pct: number; live_calls: number }[];
+  backtest: { lead_s: number; mape_pct: number; coverage_pct: number }[];
+  capacity: { capacity: number; prefetch: boolean; paid_fill_pct: number; revenue_per_1k_pods: number; live_calls: number }[];
+};
+
+const METHOD: Record<string, string> = { oracle: "perfect forecast", holt: "Holt's linear method", last: "latest report as is" };
+
+export default function Experiments() {
+  const { data, error } = useOnce(() => api.static<Sizing>("sizing.json"));
+  if (error) return <Empty>Could not load the experiment data</Empty>;
+  if (!data) return <Empty>Loading</Empty>;
+  const caps = [...new Set(data.capacity.map((r) => r.capacity))].sort((a, b) => a - b);
+  const capOf = (pf: boolean) => caps.map((c) => data.capacity.find((r) => r.capacity === c && r.prefetch === pf)?.paid_fill_pct ?? null);
+
+  return (
+    <>
+      <PageHeader
+        title="Experiments"
+        lead="The engine is also a Python module (pybind11, about 9 µs per decision), which makes it cheap to play whole simulated games on the real decision code: 14 breaks over 200 minutes, a peak near 2 million streams scaled down 1:800, frequency caps carrying over from break to break. Each number is the median of two games."
+      />
+      <div className="grid gap-4 lg:grid-cols-2">
+        <Card title="Bidder capacity each approach needs" subtitle="paid share of break time; x is thousand calls per second, log scale">
+          <LineChart
+            ariaLabel="Paid fill against bidder capacity, live only and prefetch"
+            x={caps.map((c) => Math.log10(c))}
+            yMin={50}
+            yMax={100}
+            xFormat={(v) => `${Math.round(Math.pow(10, v) / 1000)}k`}
+            yFormat={(v) => `${v.toFixed(0)}%`}
+            series={[
+              { key: "live", label: "bid live only", color: "var(--muted)", values: capOf(false), dashed: true },
+              { key: "pre", label: "prefetch", color: "var(--good)", values: capOf(true) },
+            ]}
+          />
+          <p className="mt-3 text-xs leading-relaxed text-muted">Prefetch reaches {fmt.pct(capOf(true)[0] ?? 0)} with {fmt.int(caps[0] / 1000)}k calls per second. Bidding live only needs about {fmt.int(caps[caps.length - 1] / 1000)}k to match it, roughly sixteen times more.</p>
+        </Card>
+        <Card title="How much to buy ahead" subtitle={`safety margin on the forecast, with bidders capped at ${fmt.int(data.tight_capacity / 1000)}k calls per second`}>
+          <LineChart
+            ariaLabel="Paid fill and unused bundles against the safety margin"
+            x={data.safety.map((r) => r.safety)}
+            yMax={100}
+            xFormat={(v) => `${v.toFixed(1)}x`}
+            yFormat={(v) => `${v.toFixed(0)}%`}
+            series={[
+              { key: "fill", label: "paid fill", color: "var(--good)", values: data.safety.map((r) => r.paid_fill_pct) },
+              { key: "waste", label: "bundles unused", color: "var(--warn)", values: data.safety.map((r) => r.waste_pct), dashed: true },
+            ]}
+          />
+          <p className="mt-3 text-xs leading-relaxed text-muted">Fill stops improving between 1.1x and 1.2x; past that each extra 0.1 only adds about four points of unused bundles. The server ships at 1.25x because in the live replay the share of short breaks kept rising between planning and the break.</p>
+        </Card>
+      </div>
+      <div className="mt-4 grid gap-4 lg:grid-cols-2">
+        <Card title="Audience forecast backtest" subtitle="Holt's linear method on the concurrent-streams reports, 8 games">
+          <table className="w-full text-sm">
+            <thead className="text-xs text-faint">
+              <tr className="border-b border-line"><th className="py-2 text-left font-medium">Lead time</th><th className="py-2 text-right font-medium">Mean abs. error</th><th className="py-2 text-right font-medium">90% band holds actual</th></tr>
+            </thead>
+            <tbody>
+              {data.backtest.map((r) => (
+                <tr key={r.lead_s} className="border-b border-line/60">
+                  <td className="num py-2.5 text-muted">{r.lead_s >= 60 ? `${r.lead_s / 60} min` : `${r.lead_s} s`}</td>
+                  <td className="num py-2.5 text-right text-ink">{fmt.pct(r.mape_pct)}</td>
+                  <td className={`num py-2.5 text-right ${r.coverage_pct < 85 ? "text-warn" : "text-good"}`}>{fmt.pct(r.coverage_pct, 0)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <p className="mt-3 text-xs leading-relaxed text-muted">The interval is honest out to five minutes and too narrow at fifteen.</p>
+        </Card>
+        <Card title="Does the forecast method matter?" subtitle="buying ahead with each audience forecast">
+          <table className="w-full text-sm">
+            <thead className="text-xs text-faint">
+              <tr className="border-b border-line"><th className="py-2 text-left font-medium">Forecast</th><th className="py-2 text-right font-medium">Lead</th><th className="py-2 text-right font-medium">Paid fill</th><th className="py-2 text-right font-medium">Unused</th></tr>
+            </thead>
+            <tbody>
+              {data.forecast.map((r) => (
+                <tr key={`${r.method}${r.lead_s}`} className="border-b border-line/60">
+                  <td className="py-2.5 text-muted">{METHOD[r.method] ?? r.method}</td>
+                  <td className="num py-2.5 text-right text-muted">{r.lead_s / 60} min</td>
+                  <td className="num py-2.5 text-right text-ink">{fmt.pct(r.paid_fill_pct)}</td>
+                  <td className="num py-2.5 text-right text-ink">{fmt.pct(r.waste_pct)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <p className="mt-3 text-xs leading-relaxed text-muted">Barely. A live audience moves a few percent over a few minutes; which breaks come up short, and for which audiences, is the bigger uncertainty. Most unused bundles come from splitting the buy by cohort.</p>
+        </Card>
+      </div>
+    </>
+  );
+}
