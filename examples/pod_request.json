@@ -1,0 +1,10 @@
+{
+  "id": "req-0001",
+  "imp": [{
+    "id": "1",
+    "video": {"podid": "brk-q2-03", "poddur": 120, "maxseq": 6, "rqddurs": [15, 30], "mincpmpersec": 0.3}
+  }],
+  "user": {"id": "hh-20417", "data": [{"segment": [{"id": "sports_fan"}, {"id": "auto_intender"}]}]},
+  "device": {"geo": {"metro": "501"}},
+  "app": {"content": {"id": "evt-nfl-sun-late", "livestream": 1}}
+}
