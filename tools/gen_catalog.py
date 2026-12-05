@@ -76,7 +76,14 @@ def main():
     ap.add_argument("--profile", choices=["network", "live"], default="network",
                     help="live: a few event sponsors plus targeted deals, no run-of-network")
     ap.add_argument("--event", default="evt-nfl-sun-late")
+    ap.add_argument("--bids", choices=["fixed", "mixed"], default="fixed",
+                    help="mixed: auction campaigns buy by CPM, CPC or target CPA, with budgets to pace")
+    ap.add_argument("--categories", type=int, default=0, help="use only the first N categories (more competition)")
+    ap.add_argument("--flight", type=int, default=3600, help="pacing horizon in seconds")
     args = ap.parse_args()
+    global CATEGORIES
+    if args.categories:
+        CATEGORIES = CATEGORIES[:args.categories]
     rng = random.Random(args.seed)
 
     advertisers = []
@@ -94,7 +101,8 @@ def main():
     if args.profile == "live":
         # Event sponsors: one per category, sold against this event only,
         # capped so a household sees each sponsor once an hour.
-        sponsor_cats = ["auto", "beer", "wireless", "sports_betting", "qsr", "insurance_auto"]
+        present = {a["category"] for a in advertisers}
+        sponsor_cats = [c for c in ["auto", "beer", "wireless", "sports_betting", "qsr", "insurance_auto"] if c in present]
         for k, cat in enumerate(sponsor_cats):
             adv = next(a for a in advertisers if a["category"] == cat)
             cid = f"cr-sp{k:02d}"
@@ -124,6 +132,19 @@ def main():
         if args.profile == "network" and rng.random() < 0.06:
             camp["event"] = rng.choice(LIVE_EVENTS)
             camp["cpm"] = round(cpm * rng.uniform(1.6, 2.8), 2)  # live premium
+        if args.bids == "mixed":
+            roll = rng.random()
+            if roll < 0.40:
+                camp["bid_type"] = "cpm"
+            elif roll < 0.75:
+                camp["bid_type"] = "cpc"
+                camp["cpc"] = round(rng.uniform(0.6, 3.5), 2)
+                del camp["cpm"]
+            else:
+                camp["bid_type"] = "cpa"
+                camp["cpa"] = round(rng.uniform(1.5, 6.0), 2)
+                del camp["cpm"]
+            camp["budget"] = round(rng.choice([80, 150, 300, 600, 1200]) * rng.uniform(0.7, 1.3), 2)
         for j, dur in enumerate(pick_durations(rng)):
             cid = f"cr-{i:05d}-{j}"
             camp["creatives"].append({"id": cid, "duration": dur, "url": f"{args.cdn}/{cid}.mp4"})
@@ -138,8 +159,8 @@ def main():
         {"id": "psa-5a", "duration": 5, "url": f"{args.cdn}/psa-5a.mp4"},
     ]
     doc = {
-        "version": f"synthetic-{args.profile}-s{args.seed}-c{args.campaigns}",
-        "policy": {"creative_cooldown_s": 1200, "max_pod_s": 300},
+        "version": f"synthetic-{args.profile}-{args.bids}-s{args.seed}-c{args.campaigns}",
+        "policy": {"creative_cooldown_s": 1200, "max_pod_s": 300, "flight_s": args.flight, "response_cap": 0.1},
         "advertisers": advertisers,
         "campaigns": campaigns,
         "house": house,
