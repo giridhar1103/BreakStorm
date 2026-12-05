@@ -7,3 +7,5 @@ results/
 .cache/
 compile_commands.json
 data/catalog.json
+*.so
+.pytest_cache/

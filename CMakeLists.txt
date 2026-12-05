@@ -11,6 +11,8 @@ if(NOT CMAKE_BUILD_TYPE)
 endif()
 
 option(BS_SANITIZE "Build with address and undefined behaviour sanitizers" OFF)
+option(BS_PYTHON "Build the Python module (needs pybind11)" OFF)
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 add_compile_options(-Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wno-sign-conversion)
 if(BS_SANITIZE)
@@ -65,3 +67,11 @@ add_executable(bstests
 )
 target_link_libraries(bstests PRIVATE bscore)
 add_test(NAME bstests COMMAND bstests WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+
+if(BS_PYTHON)
+  find_package(Python 3.10 COMPONENTS Interpreter Development.Module REQUIRED)
+  find_package(pybind11 CONFIG REQUIRED)
+  pybind11_add_module(_breakstorm python/bindings.cc)
+  target_link_libraries(_breakstorm PRIVATE bscore)
+  set_target_properties(_breakstorm PROPERTIES LIBRARY_OUTPUT_DIRECTORY ${CMAKE_SOURCE_DIR}/python/breakstorm)
+endif()
