@@ -1,0 +1,108 @@
+# How much should prefetch buy?
+
+The server buys programmatic demand before a live break, sized as
+
+    forecast audience x share of pods that come up short x safety margin
+
+This note checks three things: how much bidder capacity prefetch saves, where
+the safety margin should sit, and how much the audience forecast matters.
+
+## Setup
+
+`python/breakstorm/sim.py` plays every break of a simulated live game through
+the C++ engine in-process (through the pybind11 module), so frequency caps,
+sponsor deals and separation behave exactly as they do in the server. Each
+game runs about 200 minutes with 14 breaks and peaks near 2 million streams,
+scaled 1:800 so a game takes a few seconds. Before each break the buy is
+sized the way the server does it: dry-run replay of sampled viewers at the
+break's start time, scaled by the audience forecast. During the break, pods
+with paid time open are filled from the prefetched bundles first, then from
+live bid calls. Live calls succeed in proportion to bidder capacity over the
+8 second rush.
+
+Every number is the median of two games. All data is synthetic.
+
+## Prefetch needs a fraction of the bidder capacity
+
+![capacity](figures/capacity.png)
+
+| Bidder capacity (calls per second) | Live calls only | Prefetch |
+|-----------------------------------:|----------------:|---------:|
+| 25,000                             | 55.7%           | 97.8%    |
+| 50,000                             | 63.1%           | 97.9%    |
+| 100,000                            | 76.9%           | 97.9%    |
+| 200,000                            | 95.3%           | 97.9%    |
+| 400,000                            | 97.8%           | 97.9%    |
+
+Paid share of break time. Bidding live only catches up at around 400,000
+calls per second; prefetch gets the same fill at 25,000, the smallest value
+tried. Prefetch made about 2,100 live calls per game against about 18,400
+for live only, since most short pods were already covered.
+
+## The safety margin
+
+![safety margin](figures/safety_margin.png)
+
+With short bidder capacity (25,000 calls per second), missed prefetch cannot
+be made up live, so the margin matters:
+
+| Margin | 0.6 | 0.8 | 1.0 | 1.1 | 1.2 | 1.4 | 1.6 |
+|-------:|----:|----:|----:|----:|----:|----:|----:|
+| Paid fill | 85.4% | 92.0% | 96.4% | 97.5% | 97.8% | 97.9% | 97.9% |
+| Bundles unused | 4% | 12% | 19% | 24% | 28% | 37% | 43% |
+
+Fill stops improving between 1.1 and 1.2; past that every extra 0.1 only adds
+about four points of unused bundles. With plenty of bidder capacity the curve
+is flat (97.8% everywhere) because live calls cover what prefetch misses, and
+the margin only decides how much is wasted.
+
+The server ships with 1.25, a little past the knee. In the HTTP break storm
+replay (`tools/storm.py`) the share of short pods rose between planning and
+the break, because viewers kept using up sponsor caps in the meantime, and a
+margin of 1.15 let the cache run dry with about two seconds of the break left.
+Unused bundles expire and cost little; running dry mid-break costs slates. A
+better fix than a bigger margin would be to plan again a few seconds before
+the break with fresh replay data.
+
+## The audience forecast
+
+![forecast](figures/forecast.png)
+
+Holt's linear method on the concurrent-streams reports, backtested over 8
+games:
+
+| Forecast lead | Mean absolute error | 90% band holds the actual |
+|--------------:|--------------------:|--------------------------:|
+| 10 s          | 0.6%                | 94%                       |
+| 1 min         | 0.8%                | 100%                      |
+| 5 min         | 2.7%                | 95%                       |
+| 15 min        | 9.0%                | 82%                       |
+
+The band is honest out to five minutes and too narrow at fifteen.
+
+For sizing the buy, the forecast barely mattered. At a 1 minute or 5 minute
+lead, a perfect forecast, Holt and simply reusing the latest report all gave
+97.8% to 97.9% fill and 29% to 31% unused bundles. Over a few minutes a live
+audience moves by a few percent; which pods come up short, and in which
+cohorts, is the larger uncertainty. Even with a perfect audience forecast,
+about 30% of bundles went unused at a margin of 1.25, almost all of it from
+the per-cohort split: small cohorts get rounded up, and the replay sample
+does not match each break's audience exactly. Pooling bundles across cohorts
+with similar prices would cut that more than a better forecast would.
+
+## Limits
+
+- The bidder is a capacity model, not a market: no bid shading, no price
+  response to load.
+- Bundles are treated as free if unused. Real deals can carry commitments.
+- Viewers are drawn from a fixed pool with random segments; real audiences
+  are more clustered, which would make cohorts larger and waste lower.
+
+## Reproduce
+
+```sh
+cmake -S . -B build-py -G Ninja -DCMAKE_BUILD_TYPE=Release -DBS_PYTHON=ON \
+  -Dpybind11_DIR=$(venv/bin/python -m pybind11 --cmakedir)
+ninja -C build-py _breakstorm
+cd python && ../venv/bin/python analysis/prefetch_sizing.py   # about 5 minutes on 2 cores
+```

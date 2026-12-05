@@ -1,0 +1,208 @@
+{
+ "scale": 800,
+ "seeds": [
+  1,
+  2
+ ],
+ "tight_capacity": 25000,
+ "safety": [
+  {
+   "safety": 0.6,
+   "paid_fill_pct": 85.36806032208159,
+   "waste_pct": 4.4019608791379845,
+   "revenue_per_1k_pods": 171.75797409963064
+  },
+  {
+   "safety": 0.7,
+   "paid_fill_pct": 89.17224275590755,
+   "waste_pct": 7.710192873544228,
+   "revenue_per_1k_pods": 176.52286170887191
+  },
+  {
+   "safety": 0.8,
+   "paid_fill_pct": 92.02098715947398,
+   "waste_pct": 11.577048809641425,
+   "revenue_per_1k_pods": 180.35362721661022
+  },
+  {
+   "safety": 0.9,
+   "paid_fill_pct": 94.26876710640984,
+   "waste_pct": 16.205386554259245,
+   "revenue_per_1k_pods": 183.11998107165488
+  },
+  {
+   "safety": 1.0,
+   "paid_fill_pct": 96.3530567759721,
+   "waste_pct": 19.251880256133497,
+   "revenue_per_1k_pods": 185.77805348488988
+  },
+  {
+   "safety": 1.1,
+   "paid_fill_pct": 97.52750603515297,
+   "waste_pct": 24.269400660266484,
+   "revenue_per_1k_pods": 187.1629941960884
+  },
+  {
+   "safety": 1.2,
+   "paid_fill_pct": 97.82897992638436,
+   "waste_pct": 28.25492789860012,
+   "revenue_per_1k_pods": 187.58696897355233
+  },
+  {
+   "safety": 1.3,
+   "paid_fill_pct": 97.78120184649921,
+   "waste_pct": 32.59838257383309,
+   "revenue_per_1k_pods": 187.3869517889001
+  },
+  {
+   "safety": 1.4,
+   "paid_fill_pct": 97.86154990764909,
+   "waste_pct": 36.88107683136716,
+   "revenue_per_1k_pods": 187.59434527885776
+  },
+  {
+   "safety": 1.6,
+   "paid_fill_pct": 97.85010269368769,
+   "waste_pct": 43.407608871006516,
+   "revenue_per_1k_pods": 187.4103955056642
+  }
+ ],
+ "forecast": [
+  {
+   "method": "oracle",
+   "lead_s": 60.0,
+   "paid_fill_pct": 97.8461754259621,
+   "waste_pct": 30.447429342527712,
+   "live_calls": 2090.5
+  },
+  {
+   "method": "oracle",
+   "lead_s": 300.0,
+   "paid_fill_pct": 97.8461754259621,
+   "waste_pct": 30.447429342527712,
+   "live_calls": 2090.5
+  },
+  {
+   "method": "holt",
+   "lead_s": 60.0,
+   "paid_fill_pct": 97.8455568916842,
+   "waste_pct": 30.668841805782282,
+   "live_calls": 2173.0
+  },
+  {
+   "method": "holt",
+   "lead_s": 300.0,
+   "paid_fill_pct": 97.78135955652002,
+   "waste_pct": 30.12835380071402,
+   "live_calls": 2179.5
+  },
+  {
+   "method": "last",
+   "lead_s": 60.0,
+   "paid_fill_pct": 97.81682231356604,
+   "waste_pct": 29.98557634238516,
+   "live_calls": 2132.5
+  },
+  {
+   "method": "last",
+   "lead_s": 300.0,
+   "paid_fill_pct": 97.7744581445621,
+   "waste_pct": 29.54632465792168,
+   "live_calls": 2245.5
+  }
+ ],
+ "backtest": [
+  {
+   "lead_s": 10,
+   "mape_pct": 0.5773131715473718,
+   "coverage_pct": 93.54395604395604
+  },
+  {
+   "lead_s": 60,
+   "mape_pct": 0.8259260123241355,
+   "coverage_pct": 100.0
+  },
+  {
+   "lead_s": 300,
+   "mape_pct": 2.7151065701000556,
+   "coverage_pct": 94.5054945054945
+  },
+  {
+   "lead_s": 900,
+   "mape_pct": 8.990547823273909,
+   "coverage_pct": 81.5934065934066
+  }
+ ],
+ "capacity": [
+  {
+   "capacity": 25000,
+   "prefetch": false,
+   "paid_fill_pct": 55.72925535872511,
+   "revenue_per_1k_pods": 134.50382068697942,
+   "live_calls": 18357.0
+  },
+  {
+   "capacity": 25000,
+   "prefetch": true,
+   "paid_fill_pct": 97.8455568916842,
+   "revenue_per_1k_pods": 187.5255958952419,
+   "live_calls": 2173.0
+  },
+  {
+   "capacity": 50000,
+   "prefetch": false,
+   "paid_fill_pct": 63.11150053161079,
+   "revenue_per_1k_pods": 143.9528814835771,
+   "live_calls": 18358.0
+  },
+  {
+   "capacity": 50000,
+   "prefetch": true,
+   "paid_fill_pct": 97.89771310362468,
+   "revenue_per_1k_pods": 187.548201468488,
+   "live_calls": 2091.5
+  },
+  {
+   "capacity": 100000,
+   "prefetch": false,
+   "paid_fill_pct": 76.87279049132195,
+   "revenue_per_1k_pods": 161.38698261823998,
+   "live_calls": 18368.5
+  },
+  {
+   "capacity": 100000,
+   "prefetch": true,
+   "paid_fill_pct": 97.89771310362468,
+   "revenue_per_1k_pods": 187.548201468488,
+   "live_calls": 2091.5
+  },
+  {
+   "capacity": 200000,
+   "prefetch": false,
+   "paid_fill_pct": 95.27582067066864,
+   "revenue_per_1k_pods": 184.40341497027393,
+   "live_calls": 18350.0
+  },
+  {
+   "capacity": 200000,
+   "prefetch": true,
+   "paid_fill_pct": 97.89771310362468,
+   "revenue_per_1k_pods": 187.548201468488,
+   "live_calls": 2091.5
+  },
+  {
+   "capacity": 400000,
+   "prefetch": false,
+   "paid_fill_pct": 97.83600650098266,
+   "revenue_per_1k_pods": 187.62217041113422,
+   "live_calls": 18366.5
+  },
+  {
+   "capacity": 400000,
+   "prefetch": true,
+   "paid_fill_pct": 97.89771310362468,
+   "revenue_per_1k_pods": 187.548201468488,
+   "live_calls": 2091.5
+  }
+ ]
+}
