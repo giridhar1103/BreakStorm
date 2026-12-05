@@ -108,7 +108,7 @@ TEST(engine_stops_at_budget) {
     auto r = request(*cat, req_json("hh-b" + std::to_string(i), 30, "", "501"));
     auto d = eng.decide(r, 100000);
     for (const auto& s : d.slots) {
-      if (!s.house && cat->creatives[s.creative].id == "c4-30") ++delivered;
+      if (s.source == bs::SlotSource::Direct && cat->creatives[s.creative].id == "c4-30") ++delivered;
     }
   }
   // c1 beats c4 on price, so c4 only wins once c1 is capped per household; use a

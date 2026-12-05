@@ -24,24 +24,42 @@
 
 namespace bs {
 
+enum class SlotSource : uint8_t { Direct, Programmatic, House };
+
+// A programmatic bid from a demand partner.
+struct Bid {
+  std::string crid;
+  std::string url;
+  std::string adomain;
+  std::string category;
+  int duration_s = 0;
+  double price = 0.0;  // CPM, USD
+};
+
 struct PodSlot {
-  uint32_t creative = 0;  // index into catalog creatives, or house list when house
-  bool house = false;
+  // Direct: index into catalog creatives. Programmatic: index into
+  // Decision::prog. House: index into catalog house spots.
+  uint32_t creative = 0;
+  SlotSource source = SlotSource::Direct;
   int duration_s = 0;
   int64_t price_micros = 0;
+  uint16_t category = 0;
   int sequence = 0;  // 1-based position in the break
 };
 
 struct Decision {
   std::vector<PodSlot> slots;
   int pod_s = 0;
-  int paid_s = 0;
+  int paid_s = 0;   // direct plus programmatic
+  int prog_s = 0;
   int house_s = 0;
   int slate_s = 0;
   int64_t revenue_micros = 0;
   int eligible = 0;  // best spot per (category, duration) handed to the solver
   int scanned = 0;   // spots looked at to find them
-  uint64_t decide_ns = 0;
+  uint64_t decide_ns = 0;  // CPU time in the engine, excluding upstream waits
+  std::vector<Bid> prog;
+  std::vector<uint16_t> used_categories;
 };
 
 struct EngineOptions {
@@ -52,6 +70,7 @@ struct EngineStats {
   metrics::Counter requests;
   metrics::Counter pod_seconds;
   metrics::Counter paid_seconds;
+  metrics::Counter prog_seconds;
   metrics::Counter house_seconds;
   metrics::Counter slate_seconds;
   metrics::Counter pods_with_slate;
@@ -68,7 +87,18 @@ class Engine {
  public:
   Engine(std::shared_ptr<const Catalog> catalog, EngineOptions opts = {});
 
+  // Direct-sold spots only. Follow with fill_programmatic (optional) and finish.
+  Decision decide_direct(const PodRequest& req, uint32_t now_unix);
+  // Adds the best subset of bids that fits the remaining time and slots and
+  // keeps separation with what is already in the pod. Returns spots added.
+  int fill_programmatic(Decision& d, const PodRequest& req, const std::vector<Bid>& bids);
+  // House fill, slate, ordering, separation guard and metrics.
+  void finish(Decision& d, const PodRequest& req);
+  // decide_direct + finish.
   Decision decide(const PodRequest& req, uint32_t now_unix);
+
+  // Category index used for a bid's category name.
+  uint16_t bid_category(std::string_view name) const;
 
   const Catalog& catalog() const { return *catalog_; }
   const FreqStore& freq() const { return freq_; }
