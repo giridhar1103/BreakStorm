@@ -145,6 +145,7 @@ def storm_slice(result):
         "live_calls": after["live_calls"] - before["live_calls"],
         "live_timeouts": after["live_timeouts"] - before["live_timeouts"],
         "live_failures": after["live_failures"] - before["live_failures"],
+        "live_shed": after.get("live_shed", 0) - before.get("live_shed", 0),
         "cache_hits": after["cache_hits"] - before["cache_hits"],
     }
 
@@ -175,7 +176,7 @@ def main():
         rows[name] = storm_slice(run_arm(args, prefetch, args.out))
 
     keys = ["pods", "paid_fill_pct", "slate_pct", "late_pods", "revenue_per_1k_pods", "worst_p99_ms", "live_calls",
-            "live_timeouts", "live_failures", "cache_hits"]
+            "live_timeouts", "live_failures", "live_shed", "cache_hits"]
     print(f"\n{'during the break':<22}{'live only':>14}{'prefetch':>14}")
     for k in keys:
         a, b = rows["live_only"][k], rows["prefetch"][k]
