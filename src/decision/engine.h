@@ -215,6 +215,10 @@ class Engine {
   std::unique_ptr<std::atomic<int64_t>[]> spent_;
   std::unique_ptr<std::atomic<float>[]> pace_;
   std::atomic<uint32_t> flight_start_{0};
+  // Pacing controller state, touched only by tick().
+  std::vector<int64_t> last_spent_;
+  std::vector<double> spend_rate_;  // smoothed micro-USD per second
+  uint32_t last_tick_ = 0;
   HouseFiller house_;
   Ftrl model_;
   mutable EngineStats stats_;

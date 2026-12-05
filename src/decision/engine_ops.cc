@@ -137,24 +137,41 @@ void Engine::learn(const PodRequest& req, const PodSlot& slot, bool responded, u
 }
 
 void Engine::tick(uint32_t now) {
-  // A multiplicative controller on the gap between where spend is and where
-  // even delivery would put it. Behind plan: bid up toward the full bid.
-  // Ahead: bid down. Plain controllers like this still hold their own
-  // against learned pacers in recent autobidding benchmarks.
+  // Throttle by spend rate. Each second, compare the rate that would spend the
+  // rest of the budget evenly over the rest of the flight with the rate the
+  // campaign is actually spending at (smoothed), and move its bid multiplier
+  // by the square root of their ratio, at most 25% up or 20% down per step.
+  // Simple controllers like this still hold their own against learned pacers
+  // in recent autobidding benchmarks, and they are easy to reason about.
   uint32_t start = flight_start_.load(std::memory_order_relaxed);
   if (start == 0) {
     flight_start_.compare_exchange_strong(start, now);
-    return;
+    start = flight_start_.load(std::memory_order_relaxed);
   }
   const Catalog& cat = *catalog_;
-  const double frac = std::clamp(static_cast<double>(now - start) / cat.policy.flight_s, 0.0, 1.0);
-  constexpr double kGain = 3.0;
+  if (last_spent_.size() != cat.campaigns.size()) {
+    last_spent_.assign(cat.campaigns.size(), 0);
+    spend_rate_.assign(cat.campaigns.size(), 0.0);
+    last_tick_ = now;
+    return;
+  }
+  const double dt = std::max<double>(1.0, static_cast<double>(now - last_tick_));
+  last_tick_ = now;
+  const double end = static_cast<double>(start) + cat.policy.flight_s;
+  const double remaining_s = std::max(1.0, end - static_cast<double>(now));
   for (size_t i = 0; i < cat.campaigns.size(); ++i) {
     const Campaign& c = cat.campaigns[i];
+    const int64_t spent = spent_[i].load(std::memory_order_relaxed);
+    const double observed = static_cast<double>(spent - last_spent_[i]) / dt;
+    last_spent_[i] = spent;
+    spend_rate_[i] = 0.7 * spend_rate_[i] + 0.3 * observed;
     if (!c.auctioned() || c.budget_micros <= 0) continue;
-    const double spent = static_cast<double>(spent_[i].load(std::memory_order_relaxed)) / static_cast<double>(c.budget_micros);
-    const double err = frac - spent;  // positive when behind plan
-    const double next = std::clamp(pace_[i].load(std::memory_order_relaxed) * std::exp(kGain * err), 0.02, 1.0);
+    const double left = static_cast<double>(c.budget_micros - spent);
+    if (left <= 0) continue;  // budget gone; eligibility already stops it
+    const double wanted = left / remaining_s;
+    double step = spend_rate_[i] > 1e-9 ? std::sqrt(wanted / spend_rate_[i]) : 1.25;
+    step = std::clamp(step, 0.8, 1.25);
+    const double next = std::clamp(pace_[i].load(std::memory_order_relaxed) * step, 0.02, 1.0);
     pace_[i].store(static_cast<float>(next), std::memory_order_relaxed);
   }
 }

@@ -237,6 +237,7 @@ TEST(pacing_slows_overspenders_and_speeds_up_laggards) {
   auto cat = bs::Catalog::load_json(j, &err);
   bs::Engine eng(cat);
   eng.tick(10000);  // flight starts
+  eng.tick(10000);  // controller state
   bs::PodRequest r;
   r.request_id = "t";
   r.pod_dur_s = 60;
