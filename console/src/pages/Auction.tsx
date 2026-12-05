@@ -2,21 +2,40 @@ import { useEffect, useMemo, useState } from "react";
 import { Dices, Play, Search, Send } from "lucide-react";
 import { api, openrtb, type Explanation, type ExplainRow, type PodQuery, type Verdict } from "../lib/api";
 import { useOnce } from "../lib/hooks";
-import { fmt, METROS } from "../lib/format";
+import { bidToReach, fmt, metroName, METROS } from "../lib/format";
 import { Badge, Card, Empty, Hint, PageHeader, Segmented } from "../components/ui";
 
-const VERDICT: Record<Verdict, { label: string; tone: "good" | "accent" | "warn" | "muted" | "bad" | "info" | "violet"; why: (r: ExplainRow) => string }> = {
-  won: { label: "won", tone: "good", why: (r) => `slot ${r.slot}, pays ${fmt.usd(r.price_cpm)} CPM` },
-  not_in_best_pod: { label: "best in bucket", tone: "info", why: () => "best of its category and length, but a better combination filled the break" },
-  outranked: { label: "outranked", tone: "warn", why: (r) => `lost its category and length to ${r.beaten_by ?? "a higher value"}` },
+type Ctx = { segments: string[] };
+
+const list = (xs: string[]) => xs.map(fmt.label).join(", ");
+
+function toWin(r: ExplainRow) {
+  if (r.beat_value_cpm == null) return "";
+  const need = bidToReach(r.bid_type, r.beat_value_cpm, r.response, r.pace);
+  if (!need || r.bid_type === "fixed") return "";
+  return ` To take this slot it needs a bid above ${fmt.usd(need.amount)} ${need.unit} (now ${fmt.usd(r.bid)}).`;
+}
+
+const VERDICT: Record<Verdict, { label: string; tone: "good" | "accent" | "warn" | "muted" | "bad" | "info" | "violet"; why: (r: ExplainRow, c: Ctx) => string }> = {
+  won: { label: "won", tone: "good", why: (r) => `slot ${r.slot}, pays ${fmt.usd(r.price_cpm)} CPM against a value of ${fmt.usd(r.value_cpm)}` },
+  not_in_best_pod: { label: "best in bucket", tone: "info", why: () => "best of its category and length, but a more valuable combination filled the break" },
+  outranked: {
+    label: "outranked",
+    tone: "warn",
+    why: (r) => `lost its category to ${r.beaten_by_advertiser ?? r.beaten_by ?? "a higher bid"}${r.beat_value_cpm != null ? ` (worth ${fmt.usd(r.beat_value_cpm)} CPM)` : ""}.${toWin(r)}`,
+  },
   below_floor: { label: "below floor", tone: "muted", why: (r) => `worth ${fmt.usd(r.value_cpm)} CPM, under the price floor` },
-  wrong_event: { label: "other event", tone: "muted", why: () => "sold against a different live event" },
-  audience: { label: "audience", tone: "muted", why: () => "targets segments this viewer is not in" },
-  market: { label: "market", tone: "muted", why: () => "targets other markets" },
-  budget: { label: "budget", tone: "bad", why: () => "budget spent" },
-  frequency_cap: { label: "freq cap", tone: "violet", why: () => "this household hit the campaign's frequency cap" },
+  wrong_event: { label: "other event", tone: "muted", why: (r) => `sold only against ${r.event ? r.event.replace(/^evt-/, "").replace(/-/g, " ") : "another live event"}` },
+  audience: {
+    label: "audience",
+    tone: "muted",
+    why: (r, c) => `targets ${r.targets?.length ? list(r.targets) : "other segments"}; this viewer is in ${c.segments.length ? list(c.segments) : "no segments"}`,
+  },
+  market: { label: "market", tone: "muted", why: (r) => `targets ${r.markets?.length ? r.markets.map(metroName).join(", ") : "other markets"}` },
+  budget: { label: "budget", tone: "bad", why: () => "today's budget is spent" },
+  frequency_cap: { label: "freq cap", tone: "violet", why: () => "this household already hit the campaign's frequency cap" },
   creative_cooldown: { label: "cooldown", tone: "violet", why: () => "this creative ran for this household recently" },
-  duration: { label: "length", tone: "muted", why: () => "length not allowed in this break" },
+  duration: { label: "length", tone: "muted", why: () => "its length is not allowed in this break" },
 };
 
 const BID_COLOR: Record<string, string> = { fixed: "var(--warn)", cpm: "var(--accent)", cpc: "var(--good)", cpa: "var(--violet)" };
@@ -270,7 +289,7 @@ export default function Auction() {
                           <td className="num py-2 pr-3 text-right text-muted">{r.response ? fmt.pct(r.response * 100, 2) : ""}</td>
                           <td className="num py-2 pr-3 text-right text-muted">{r.bid_type === "fixed" ? "" : `${(r.pace * 100).toFixed(0)}%`}</td>
                           <td className="num py-2 pr-3 text-right text-ink">{r.value_cpm ? fmt.usd(r.value_cpm) : ""}</td>
-                          <td className="py-2 pr-3"><Badge tone={VERDICT[r.verdict].tone}>{VERDICT[r.verdict].label}</Badge><div className="mt-1 max-w-[340px] text-[11px] leading-snug text-faint">{VERDICT[r.verdict].why(r)}</div></td>
+                          <td className="py-2 pr-3"><Badge tone={VERDICT[r.verdict].tone}>{VERDICT[r.verdict].label}</Badge><div className="mt-1 max-w-[380px] text-[11px] leading-snug text-faint">{VERDICT[r.verdict].why(r, { segments: ex.request.segments })}</div></td>
                         </tr>
                       ))}
                     </tbody>
