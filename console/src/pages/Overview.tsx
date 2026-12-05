@@ -23,7 +23,7 @@ export default function Overview() {
   const last = pts[pts.length - 1];
   const window = (k: keyof (typeof pts)[number]) => pts.slice(-60).map((p) => p[k] as number);
   const avg = (k: keyof (typeof pts)[number], n = 15) => {
-    const xs = pts.slice(-n).map((p) => p[k] as number);
+    const xs = pts.slice(-n).filter((p) => k === "qps" || p.qps > 0).map((p) => p[k] as number);
     return xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : 0;
   };
   const x = pts.map((p) => p.t);
@@ -104,8 +104,8 @@ export default function Overview() {
               yMax={100}
               yFormat={(v) => `${v.toFixed(0)}%`}
               series={[
-                { key: "fill", label: "paid", color: "var(--good)", values: pts.map((p) => p.fill), area: true },
-                { key: "prog", label: "programmatic", color: "var(--info)", values: pts.map((p) => p.programmatic) },
+                { key: "fill", label: "paid", color: "var(--good)", values: pts.map((p) => (p.qps > 0 ? p.fill : null)), area: true },
+                { key: "prog", label: "programmatic", color: "var(--info)", values: pts.map((p) => (p.qps > 0 ? p.programmatic : null)) },
               ]}
             />
           ) : (
@@ -119,7 +119,7 @@ export default function Overview() {
               x={x}
               xFormat={clock}
               yFormat={(v) => `$${v.toFixed(0)}`}
-              series={[{ key: "rpm", label: "revenue per 1k breaks", color: "var(--violet)", values: pts.map((p) => p.rpm), area: true }]}
+              series={[{ key: "rpm", label: "revenue per 1k breaks", color: "var(--violet)", values: pts.map((p) => (p.qps > 0 ? p.rpm : null)), area: true }]}
             />
           ) : (
             <Empty>Waiting for traffic</Empty>

@@ -14,14 +14,16 @@ operate it without ever changing production on its own.
 | Piece | What it does | Measured |
 |-------|--------------|----------|
 | Decision engine | Exact pod solver, bucketed scan with exact pruning | 10.8 µs median per break, 76k breaks/s on one core (mixed auction catalog) |
-| Response model | Online FTRL-Proximal over hashed feature crosses, learns in the serving loop | AUC 0.74, mean prediction 2.93% vs observed 2.99% |
+| Response model | Online FTRL-Proximal over hashed feature crosses, learns in the serving loop | AUC 0.76 after 3.1M live updates; mean prediction 3.02% vs observed 2.95% |
 | Auction | CPM, CPC and target CPA bids, VCG prices | matches textbook VCG on every case in a randomized test |
 | Prefetch | Buys demand ahead of a break from live viewer counts | paid fill during a break storm 20% to 86% |
 | Pacing | Spend-rate throttle per campaign | no campaign stuck at the floor; overspenders throttled within seconds |
 | Agent ops | MCP server with human approval, guardrails, audit log | end to end tests over a real MCP session |
 
-All data is synthetic and outcomes come from a simulated world. Details are in
-the Caveats section.
+In its first nine hours the public deployment decided 1.6 million breaks at
+93.9% paid fill, served 429,000 of them from prefetched demand, and its model
+learned from 3.1 million outcomes. All data is synthetic and outcomes come
+from a simulated world; details are in the Caveats section.
 
 ## The console
 
@@ -127,8 +129,9 @@ position. Workers update weights without locks.
   creative quality, brand strength, a sparse set of strong audience to
   category affinities, market, daypart and live effects, fatigue and position
   decay. The engine never reads it. In tests the model reaches AUC above 0.68
-  and its predictions correlate above 0.7 with the true rates; live, after
-  about 50k outcomes, AUC is around 0.74 and calibration holds across buckets.
+  and its predictions correlate above 0.7 with the true rates. On the public
+  deployment, after 3.1 million outcomes, AUC was 0.763 with mean prediction
+  3.02% against 2.95% observed.
 
 ## Budget pacing
 

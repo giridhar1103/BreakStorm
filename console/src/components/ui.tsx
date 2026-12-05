@@ -6,7 +6,7 @@ export function Card({ title, subtitle, right, children, className = "" }: {
   title?: ReactNode; subtitle?: ReactNode; right?: ReactNode; children: ReactNode; className?: string;
 }) {
   return (
-    <section className={`rounded-2xl border border-line bg-panel ${className}`}>
+    <section className={`min-w-0 rounded-2xl border border-line bg-panel ${className}`}>
       {(title || right) && (
         <header className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2 px-5 pt-4">
           <div>
