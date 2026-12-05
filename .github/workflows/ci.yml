@@ -36,3 +36,27 @@ jobs:
           curl -sf localhost:8040/healthz
           curl -sf 'localhost:8040/v1/pod?format=json' -d @examples/pod_request.json
           ./build/bsload --rate 300 --duration 3 --conns 16 --threads 1
+
+  python:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: install
+        run: |
+          sudo apt-get update && sudo apt-get install -y ninja-build
+          python -m venv venv
+          venv/bin/pip install pybind11 numpy matplotlib pytest "mcp>=2.3"
+      - name: build engine and python module
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          ninja -C build breakstorm bsdemand
+          cmake -S . -B build-py -G Ninja -DCMAKE_BUILD_TYPE=Release -DBS_PYTHON=ON \
+            -Dpybind11_DIR=$(venv/bin/python -m pybind11 --cmakedir) -DPython_EXECUTABLE=$PWD/venv/bin/python
+          ninja -C build-py _breakstorm
+      - name: python tests
+        run: cd python && ../venv/bin/python -m pytest -q tests
+      - name: agent tests
+        run: cd agent && ../venv/bin/python -m pytest -q tests
