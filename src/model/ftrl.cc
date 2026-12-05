@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <cstring>
 
 namespace bs {
 
@@ -68,6 +70,7 @@ Ftrl::Health Ftrl::health() const {
   uint64_t nz = 0;
   for (size_t i = 0; i <= mask_; i += 64) nz += weight(i) != 0.0 ? 1 : 0;
   h.nonzero = nz * 64;
+  h.window = v.size();
   if (v.empty()) return h;
 
   double ll = 0, sp = 0, sy = 0;
@@ -111,6 +114,58 @@ Ftrl::Health Ftrl::health() const {
   }
   if (pos > 0 && neg > 0) h.auc = (rank_sum - pos * (pos + 1) / 2.0) / (pos * neg);
   return h;
+}
+
+}  // namespace bs
+
+namespace bs {
+
+namespace {
+constexpr char kMagic[8] = {'B', 'S', 'F', 'T', 'R', 'L', '0', '1'};
+}
+
+bool Ftrl::save(const std::string& path) const {
+  const std::string tmp = path + ".tmp";
+  FILE* f = std::fopen(tmp.c_str(), "wb");
+  if (!f) return false;
+  const uint32_t bits = static_cast<uint32_t>(o_.bits);
+  const uint64_t updates = updates_.load(std::memory_order_relaxed);
+  bool ok = std::fwrite(kMagic, 1, sizeof kMagic, f) == sizeof kMagic && std::fwrite(&bits, sizeof bits, 1, f) == 1 &&
+            std::fwrite(&updates, sizeof updates, 1, f) == 1;
+  std::vector<float> buf(mask_ + 1);
+  for (int arr = 0; ok && arr < 2; ++arr) {
+    const std::atomic<float>* a = arr == 0 ? z_.get() : n_.get();
+    for (size_t i = 0; i <= mask_; ++i) buf[i] = a[i].load(std::memory_order_relaxed);
+    ok = std::fwrite(buf.data(), sizeof(float), buf.size(), f) == buf.size();
+  }
+  ok = std::fclose(f) == 0 && ok;
+  if (!ok || std::rename(tmp.c_str(), path.c_str()) != 0) {
+    std::remove(tmp.c_str());
+    return false;
+  }
+  return true;
+}
+
+bool Ftrl::load(const std::string& path) {
+  FILE* f = std::fopen(path.c_str(), "rb");
+  if (!f) return false;
+  char magic[8];
+  uint32_t bits = 0;
+  uint64_t updates = 0;
+  bool ok = std::fread(magic, 1, sizeof magic, f) == sizeof magic && std::memcmp(magic, kMagic, sizeof magic) == 0 &&
+            std::fread(&bits, sizeof bits, 1, f) == 1 && bits == static_cast<uint32_t>(o_.bits) &&
+            std::fread(&updates, sizeof updates, 1, f) == 1;
+  std::vector<float> z(mask_ + 1), n(mask_ + 1);
+  ok = ok && std::fread(z.data(), sizeof(float), z.size(), f) == z.size() &&
+       std::fread(n.data(), sizeof(float), n.size(), f) == n.size();
+  std::fclose(f);
+  if (!ok) return false;
+  for (size_t i = 0; i <= mask_; ++i) {
+    z_[i].store(z[i], std::memory_order_relaxed);
+    n_[i].store(n[i], std::memory_order_relaxed);
+  }
+  updates_.store(updates, std::memory_order_relaxed);
+  return true;
 }
 
 }  // namespace bs

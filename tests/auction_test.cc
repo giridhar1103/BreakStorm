@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <cstdio>
 #include <cmath>
 #include <map>
 #include <random>
@@ -272,4 +273,24 @@ TEST(pacing_flights_roll_over_and_reset_budgets) {
   CHECK_EQ(eng.spent_micros(0), int64_t{0});
   CHECK_EQ(eng.flights_completed(), 1u);
   CHECK(eng.pace(0) >= 0.99f);
+}
+
+TEST(ftrl_checkpoint_round_trips) {
+  bs::Ftrl a;
+  uint64_t f[3] = {11, 22, 33};
+  for (int i = 0; i < 500; ++i) {
+    double p = a.predict(f, 3);
+    a.update(f, 3, p, i % 7 == 0);
+  }
+  const std::string path = "/tmp/bstest-model.bin";
+  CHECK(a.save(path));
+  bs::Ftrl b;
+  CHECK(b.load(path));
+  CHECK(std::fabs(a.predict(f, 3) - b.predict(f, 3)) < 1e-9);
+  CHECK_EQ(b.health().updates, a.health().updates);
+  bs::FtrlOptions other;
+  other.bits = 18;
+  bs::Ftrl c(other);
+  CHECK(!c.load(path));  // a table of a different size is refused
+  std::remove(path.c_str());
 }

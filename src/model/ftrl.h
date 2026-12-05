@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <string>
 #include <vector>
 
 namespace bs {
@@ -43,8 +44,14 @@ class Ftrl {
   // Record a prediction next to its outcome for the health numbers.
   void observe(double p, int label);
 
+  // Checkpoints: the whole weight table plus the update count. save() writes
+  // a temp file and renames it, so a crash mid-write never leaves a broken file.
+  bool save(const std::string& path) const;
+  bool load(const std::string& path);
+
   struct Health {
     uint64_t updates = 0;
+    uint64_t window = 0;     // outcomes behind logloss, AUC and calibration
     double logloss = 0;      // over the recent window
     double auc = 0.5;        // over the recent window
     double mean_pred = 0;
