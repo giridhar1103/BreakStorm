@@ -1,0 +1,38 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build-test:
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        include:
+          - name: release
+            flags: -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          - name: sanitizers
+            flags: -DCMAKE_BUILD_TYPE=Debug -DBS_SANITIZE=ON
+    name: ${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: install ninja
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+      - name: configure
+        run: cmake -S . -B build -G Ninja ${{ matrix.flags }}
+      - name: build
+        run: ninja -C build
+      - name: test
+        run: ./build/bstests
+      - name: smoke test the server
+        run: |
+          python3 tools/gen_catalog.py --campaigns 300 > data/catalog.json
+          ./build/bsbench data/catalog.json 20000
+          ./build/bsdemand --port 8050 &
+          ./build/breakstorm --catalog data/catalog_live.json --demand 127.0.0.1:8050 --web web &
+          sleep 1
+          curl -sf localhost:8040/healthz
+          curl -sf 'localhost:8040/v1/pod?format=json' -d @examples/pod_request.json
+          ./build/bsload --rate 300 --duration 3 --conns 16 --threads 1

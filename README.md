@@ -1,5 +1,9 @@
 # BreakStorm
 
+[![ci](https://github.com/giridhar1103/BreakStorm/actions/workflows/ci.yml/badge.svg)](https://github.com/giridhar1103/BreakStorm/actions/workflows/ci.yml)
+
+Live demo: [api.giriworks.com/breakstorm](https://api.giriworks.com/breakstorm/)
+
 An ad decisioning server for live streaming, written in C++20, built around
 one moment: a live game cuts to commercial and every viewer asks for an ad
 break in the same few seconds.
