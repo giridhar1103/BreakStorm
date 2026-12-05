@@ -16,7 +16,7 @@ export type SeriesPoint = {
 
 export type ModelHealth = {
   algorithm: string; updates: number; logloss: number; auc: number; mean_pred: number; mean_label: number;
-  nonzero_weights: number; simulated_outcomes: boolean;
+  nonzero_weights: number; window: number; simulated_outcomes: boolean;
   calibration: { pred: number; observed: number; count: number }[];
 };
 
@@ -31,7 +31,14 @@ export type Verdict =
 export type ExplainRow = {
   campaign: string; advertiser: string; category: string; bid_type: string; bid: number; creative: string;
   duration: number; verdict: Verdict; value_cpm: number; price_cpm: number; response: number; pace: number;
-  beaten_by?: string; slot?: number;
+  beaten_by?: string; beaten_by_advertiser?: string; beat_value_cpm?: number; slot?: number;
+  targets?: string[]; markets?: number[]; event?: string;
+};
+
+export type CampaignRow = {
+  id: string; advertiser: string; category: string; bid_type: "fixed" | "cpm" | "cpc" | "cpa"; bid: number;
+  budget: number; spent: number; impressions: number; responses: number; pace: number; cap: number; cap_window_s: number;
+  targets: string[]; markets: number[]; event: string;
 };
 
 export type Explanation = {
@@ -63,6 +70,7 @@ export const api = {
   model: () => get<ModelHealth>("v1/model"),
   pacing: () => get<{ flight_s: number; flight_started: number; flights_completed: number; now: number; rows: PacingRow[] }>("v1/pacing"),
   catalog: () => get<Catalog>("v1/catalog"),
+  campaigns: () => get<{ flight_s: number; flight_frac: number; campaigns: CampaignRow[] }>("v1/campaigns"),
   explain: (req: unknown) => post<Explanation>("v1/explain", req),
   static: <T,>(name: string) => get<T>(name),
 };
