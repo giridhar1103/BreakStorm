@@ -34,6 +34,7 @@ add_library(bscore STATIC
   src/decision/vast.cc
   src/decision/demand.cc
   src/metrics/metrics.cc
+  src/service.cc
 )
 target_include_directories(bscore PUBLIC src)
 target_link_libraries(bscore PUBLIC Threads::Threads)

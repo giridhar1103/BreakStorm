@@ -1,0 +1,106 @@
+// HTTP routes and the request path around the engine.
+//
+//   POST /v1/pod                          OpenRTB pod request -> VAST (or JSON)
+//   POST /v1/leap/concurrent-streams      live viewer counts per event (LEAP shaped)
+//   POST /v1/breaks                       a break is coming: plan and run prefetch
+//   GET  /v1/state                        JSON snapshot for dashboards
+//   GET  /metrics                         Prometheus text
+//   GET  /healthz, GET /v1/catalog
+//
+// Pod path: direct-sold first. If paid time is left over, try bids that
+// were prefetched for this viewer's cohort; on a miss, call the demand
+// partner asynchronously with a deadline, then fill the rest with house
+// spots and count whatever remains as slate.
+#pragma once
+
+#include <atomic>
+#include <cstdint>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <string>
+
+#include "catalog/catalog.h"
+#include "decision/demand.h"
+#include "decision/engine.h"
+#include "decision/vast.h"
+#include "http/server.h"
+#include "metrics/metrics.h"
+
+namespace bs {
+
+struct ServiceOptions {
+  std::string demand_host = "127.0.0.1";
+  int demand_port = 0;          // 0 disables programmatic demand
+  int demand_conns = 64;        // per worker
+  int demand_timeout_ms = 120;  // budget for a live bid call
+  bool prefetch = true;
+  int prefetch_pods_per_call = 20;
+  int prefetch_slots = 6;        // bids per bundle, a few spare for separation
+  int prefetch_max_inflight = 16;
+  double prefetch_safety = 1.15;  // buy a bit more than the forecast
+  int prefetch_margin_s = 2;      // finish this long before the break
+  RenderOptions render;
+};
+
+class Service {
+ public:
+  Service(std::shared_ptr<const Catalog> catalog, EngineOptions eopts, ServiceOptions sopts);
+
+  // Must be called once the server is created and before it starts.
+  void attach(http::Server* server) { server_ = server; }
+  void handle(const http::Request& req, http::Response& resp);
+
+  Engine& engine() { return engine_; }
+
+ private:
+  struct LiveEvent {
+    int64_t sstreams = 0;
+    int64_t cstreams = 0;
+    uint32_t updated = 0;
+  };
+
+  void handle_pod(const http::Request& req, http::Response& resp);
+  void handle_leap(const http::Request& req, http::Response& resp);
+  void handle_break(const http::Request& req, http::Response& resp);
+  void handle_state(http::Response& resp);
+  void handle_metrics(http::Response& resp);
+
+  void prefetch_call(Cohort cohort, int pods, uint32_t expires);  // runs on worker 0
+  void pump_prefetch();                                            // runs on worker 0
+
+  std::shared_ptr<const Catalog> catalog_;
+  Engine engine_;
+  ServiceOptions opts_;
+  http::Server* server_ = nullptr;
+  BidCache cache_;
+  CohortMix mix_;
+
+  std::mutex events_mu_;
+  std::map<std::string, LiveEvent> events_;
+
+  // Prefetch work queue, touched only on worker 0.
+  struct PrefetchJob {
+    Cohort cohort;
+    int pods = 0;
+    uint32_t expires = 0;
+  };
+  std::vector<PrefetchJob> prefetch_queue_;
+  int prefetch_inflight_ = 0;
+
+  metrics::Counter bad_requests_;
+  metrics::Counter needed_programmatic_;
+  metrics::Counter cache_hits_;
+  metrics::Counter live_calls_;
+  metrics::Counter live_ok_;
+  metrics::Counter live_timeouts_;
+  metrics::Counter live_failures_;
+  metrics::Counter prefetch_calls_;
+  metrics::Counter prefetch_bundles_;
+  metrics::Counter prefetch_failures_;
+  metrics::Histogram handler_ns_;   // parse + decide + render, no upstream wait
+  metrics::Histogram pod_total_ns_; // arrival to response, including any bid call
+  metrics::Histogram live_call_ns_;
+};
+
+}  // namespace bs
