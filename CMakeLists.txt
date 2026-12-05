@@ -43,6 +43,9 @@ target_link_libraries(breakstorm PRIVATE bscore)
 add_executable(bsload tools/loadgen.cc)
 target_link_libraries(bsload PRIVATE bscore)
 
+add_executable(bsdemand tools/demand.cc)
+target_link_libraries(bsdemand PRIVATE bscore)
+
 add_executable(bsbench bench/pod_bench.cc)
 target_link_libraries(bsbench PRIVATE bscore)
 
