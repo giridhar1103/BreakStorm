@@ -69,6 +69,11 @@ int make_listener(const std::string& host, uint16_t port, int backlog, uint16_t*
 
 struct Conn {
   int fd = -1;
+  uint64_t gen = 0;
+  bool waiting = false;        // a deferred response is outstanding
+  bool deferred_keep = true;   // keep-alive flag of the deferred request
+  bool has_early = false;      // send() ran before the handler returned
+  Response early;
   std::string in;
   size_t in_off = 0;
   std::string out;
@@ -83,8 +88,64 @@ struct Server::Worker {
   int listen_fd = -1;
   int epoll_fd = -1;
   int wake_fd = -1;
+  uint64_t next_gen = 1;
+  std::unique_ptr<Loop> loop;
   std::vector<std::unique_ptr<Conn>> conns;  // indexed by fd
+
+  // Set while a handler runs so defer() knows which connection it is for.
+  Conn* current = nullptr;
+  bool deferred = false;
+
+  // Connection plumbing, bound in run_worker and reused by complete().
+  std::function<void(Conn*)> close_conn;
+  std::function<bool(Conn*)> flush;
+  std::function<void(Conn*)> process;
 };
+
+namespace {
+thread_local Server* tl_server = nullptr;
+}
+
+Responder defer() {
+  Responder r;
+  Server* s = tl_server;
+  int wi = tl_worker;
+  if (!s || wi < 0) return r;
+  auto& w = *s->workers_[static_cast<size_t>(wi)];
+  if (!w.current) return r;
+  w.deferred = true;
+  w.current->waiting = true;
+  r.server_ = s;
+  r.worker_ = wi;
+  r.fd_ = w.current->fd;
+  r.gen_ = w.current->gen;
+  return r;
+}
+
+void Responder::send(Response resp) const {
+  if (server_) server_->complete(worker_, fd_, gen_, std::move(resp));
+}
+
+Loop& Server::loop(int i) { return *workers_[static_cast<size_t>(i)]->loop; }
+
+void Server::complete(int worker, int fd, uint64_t gen, Response resp) {
+  Worker& w = *workers_[static_cast<size_t>(worker)];
+  if (fd < 0 || static_cast<size_t>(fd) >= w.conns.size() || !w.conns[fd]) return;
+  Conn* c = w.conns[fd].get();
+  if (c->gen != gen || !c->waiting) return;  // client went away, fd reused
+  if (w.current == c) {
+    // Still inside the handler that deferred; process() picks this up.
+    c->early = std::move(resp);
+    c->has_early = true;
+    return;
+  }
+  c->waiting = false;
+  serialize(resp, c->deferred_keep, c->out);
+  if (!c->deferred_keep) c->close_after_write = true;
+  if (!w.flush(c)) return;
+  w.process(c);
+  if (!c->out.empty()) w.flush(c);
+}
 
 Server::Server(ServerOptions opts, Handler handler) : opts_(std::move(opts)), handler_(std::move(handler)) {}
 
@@ -124,6 +185,7 @@ bool Server::start(std::string* err) {
     ::epoll_ctl(w->epoll_fd, EPOLL_CTL_ADD, w->listen_fd, &ev);
     ev.data.fd = w->wake_fd;
     ::epoll_ctl(w->epoll_fd, EPOLL_CTL_ADD, w->wake_fd, &ev);
+    w->loop = std::make_unique<Loop>(w->epoll_fd, w->wake_fd);
     workers_.push_back(std::move(w));
   }
   bound_port_ = port;
@@ -152,17 +214,19 @@ void Server::wait() {
 
 void Server::run_worker(Worker& w) {
   tl_worker = w.index;
+  tl_server = this;
+  Loop::set_current(w.loop.get());
   std::vector<epoll_event> events(256);
   char rbuf[kReadChunk];
   int64_t last_sweep = now_s();
 
-  auto close_conn = [&](Conn* c) {
+  w.close_conn = [&](Conn* c) {
     ::epoll_ctl(w.epoll_fd, EPOLL_CTL_DEL, c->fd, nullptr);
     ::close(c->fd);
     w.conns[c->fd].reset();
   };
 
-  auto set_interest = [&](Conn* c, bool write) {
+  auto set_interest = [&w](Conn* c, bool write) {
     if (c->want_write == write) return;
     c->want_write = write;
     epoll_event ev{};
@@ -171,8 +235,9 @@ void Server::run_worker(Worker& w) {
     ::epoll_ctl(w.epoll_fd, EPOLL_CTL_MOD, c->fd, &ev);
   };
 
+  auto& close_conn = w.close_conn;
   // Returns false when the connection was closed.
-  auto flush = [&](Conn* c) -> bool {
+  w.flush = [&](Conn* c) -> bool {
     while (c->out_off < c->out.size()) {
       ssize_t n = ::send(c->fd, c->out.data() + c->out_off, c->out.size() - c->out_off, MSG_NOSIGNAL);
       if (n > 0) {
@@ -197,8 +262,9 @@ void Server::run_worker(Worker& w) {
     return true;
   };
 
-  auto process = [&](Conn* c) {
-    while (!c->close_after_write && c->in_off < c->in.size()) {
+  auto& flush = w.flush;
+  w.process = [&](Conn* c) {
+    while (!c->waiting && !c->close_after_write && c->in_off < c->in.size()) {
       std::string_view buf(c->in.data() + c->in_off, c->in.size() - c->in_off);
       Request req;
       ParseResult pr = parse_request(buf, req, opts_.limits);
@@ -210,14 +276,31 @@ void Server::run_worker(Worker& w) {
         resp.body = std::string("{\"error\":\"") + pr.error + "\"}";
       } else {
         keep = req.keep_alive;
+        w.current = c;
+        w.deferred = false;
         try {
           handler_(req, resp);
         } catch (const std::exception& e) {
           resp = Response{};
           resp.status = 500;
           resp.body = "{\"error\":\"internal\"}";
+          w.deferred = false;
+          c->waiting = false;
+          c->has_early = false;
         }
+        w.current = nullptr;
         c->in_off += pr.consumed;
+        if (w.deferred) {
+          if (c->has_early) {
+            resp = std::move(c->early);
+            c->has_early = false;
+            c->waiting = false;
+          } else {
+            // The request bytes are consumed; the body views are gone with them.
+            c->deferred_keep = keep;
+            break;
+          }
+        }
       }
       serialize(resp, keep, c->out);
       if (!keep) c->close_after_write = true;
@@ -232,8 +315,10 @@ void Server::run_worker(Worker& w) {
     }
   };
 
+  auto& process = w.process;
+
   while (running_.load(std::memory_order_relaxed)) {
-    int n = ::epoll_wait(w.epoll_fd, events.data(), static_cast<int>(events.size()), 1000);
+    int n = ::epoll_wait(w.epoll_fd, events.data(), static_cast<int>(events.size()), w.loop->next_timeout_ms(1000));
     if (n < 0) {
       if (errno == EINTR) continue;
       break;
@@ -247,6 +332,12 @@ void Server::run_worker(Worker& w) {
         uint64_t v;
         ssize_t r = ::read(w.wake_fd, &v, sizeof v);
         (void)r;
+        w.loop->run_posted();
+        continue;
+      }
+
+      if (w.loop->owns(fd)) {
+        w.loop->dispatch(fd, ev);
         continue;
       }
 
@@ -262,6 +353,7 @@ void Server::run_worker(Worker& w) {
           if (static_cast<size_t>(cfd) >= w.conns.size()) w.conns.resize(static_cast<size_t>(cfd) * 2 + 16);
           auto c = std::make_unique<Conn>();
           c->fd = cfd;
+          c->gen = w.next_gen++;
           c->last_active = now;
           epoll_event cev{};
           cev.events = EPOLLIN | EPOLLRDHUP;
@@ -318,10 +410,12 @@ void Server::run_worker(Worker& w) {
       }
     }
 
+    w.loop->run_due_timers();
+
     if (now - last_sweep >= 1) {
       last_sweep = now;
       for (auto& slot : w.conns) {
-        if (slot && now - slot->last_active > opts_.idle_timeout_s) close_conn(slot.get());
+        if (slot && !slot->waiting && now - slot->last_active > opts_.idle_timeout_s) close_conn(slot.get());
       }
     }
   }

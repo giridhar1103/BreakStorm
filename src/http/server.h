@@ -14,6 +14,7 @@
 #include <thread>
 #include <vector>
 
+#include "http/loop.h"
 #include "http/parser.h"
 
 namespace bs::http {
@@ -28,6 +29,30 @@ struct ServerOptions {
 };
 
 using Handler = std::function<void(const Request&, Response&)>;
+
+class Server;
+
+// Lets a handler answer after it returns, e.g. once an upstream call
+// finishes. send() must run on the worker thread that created it; when the
+// client has gone away by then, send() does nothing.
+class Responder {
+ public:
+  Responder() = default;
+  void send(Response resp) const;
+  explicit operator bool() const { return server_ != nullptr; }
+
+ private:
+  friend class Server;
+  friend Responder defer();
+  Server* server_ = nullptr;
+  int worker_ = -1;
+  int fd_ = -1;
+  uint64_t gen_ = 0;
+};
+
+// Call inside a handler to take over the response. The Response passed to
+// the handler is then ignored and the connection waits for Responder::send.
+Responder defer();
 
 class Server {
  public:
@@ -48,10 +73,16 @@ class Server {
 
   // Index of the worker running the calling thread, or -1 off-worker.
   static int current_worker();
+  int worker_count() const { return static_cast<int>(workers_.size()); }
+  // Loop of worker i, for posting work onto it from other threads.
+  Loop& loop(int i);
 
  private:
+  friend class Responder;
+  friend Responder defer();
   struct Worker;
   void run_worker(Worker& w);
+  void complete(int worker, int fd, uint64_t gen, Response resp);
 
   ServerOptions opts_;
   Handler handler_;

@@ -24,6 +24,7 @@ add_library(bscore STATIC
   src/json/json.cc
   src/http/parser.cc
   src/http/server.cc
+  src/http/loop.cc
   src/catalog/catalog.cc
   src/freq/freq_store.cc
   src/decision/request.cc
@@ -52,6 +53,7 @@ add_executable(bstests
   tests/freq_test.cc
   tests/pod_builder_test.cc
   tests/engine_test.cc
+  tests/server_test.cc
 )
 target_link_libraries(bstests PRIVATE bscore)
 add_test(NAME bstests COMMAND bstests WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
