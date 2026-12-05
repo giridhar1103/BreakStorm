@@ -55,6 +55,7 @@ struct Options {
   int households = 200000;
   int pod = 120;
   std::string event = "evt-nfl-sun-late";
+  double deadline_ms = 500;  // a player or stitcher gives up after this and shows a slate
 };
 
 // Piecewise-linear rate in requests per second over time in seconds.
@@ -79,7 +80,8 @@ struct Shared {
   bs::metrics::Histogram all;
   bs::metrics::Histogram window;
   std::atomic<uint64_t> sent{0}, ok{0}, errors{0}, window_ok{0}, backlog{0};
-  std::atomic<uint64_t> paid_s{0}, slate_s{0}, pod_s{0};
+  std::atomic<uint64_t> paid_s{0}, slate_s{0}, pod_s{0}, late{0}, window_late{0}, revenue_micros{0};
+  std::atomic<uint64_t> w_paid{0}, w_pod{0}, w_slate{0}, w_revenue{0};  // per-second window
   std::atomic<bool> stop{false};
 };
 
@@ -234,9 +236,24 @@ void worker(const Options& o, const Curve& curve, double share, const std::vecto
         sh.window.record(lat);
         bs::json::Value v;
         if (bs::json::parse(body, v)) {
-          sh.paid_s.fetch_add(static_cast<uint64_t>(v["paid_s"].as_int()), std::memory_order_relaxed);
-          sh.slate_s.fetch_add(static_cast<uint64_t>(v["slate_s"].as_int()), std::memory_order_relaxed);
-          sh.pod_s.fetch_add(static_cast<uint64_t>(v["pod_s"].as_int()), std::memory_order_relaxed);
+          auto pod = static_cast<uint64_t>(v["pod_s"].as_int());
+          sh.pod_s.fetch_add(pod, std::memory_order_relaxed);
+          sh.w_pod.fetch_add(pod, std::memory_order_relaxed);
+          if (static_cast<double>(lat) > o.deadline_ms * 1e6) {
+            // Too late to stitch: the viewer sat through a slate for the whole pod.
+            sh.late.fetch_add(1, std::memory_order_relaxed);
+            sh.window_late.fetch_add(1, std::memory_order_relaxed);
+            sh.slate_s.fetch_add(pod, std::memory_order_relaxed);
+            sh.w_slate.fetch_add(pod, std::memory_order_relaxed);
+          } else {
+            sh.w_paid.fetch_add(static_cast<uint64_t>(v["paid_s"].as_int()), std::memory_order_relaxed);
+            sh.w_slate.fetch_add(static_cast<uint64_t>(v["slate_s"].as_int()), std::memory_order_relaxed);
+            sh.w_revenue.fetch_add(static_cast<uint64_t>(v["cpm_total"].as_number() * 1000.0), std::memory_order_relaxed);
+            sh.paid_s.fetch_add(static_cast<uint64_t>(v["paid_s"].as_int()), std::memory_order_relaxed);
+            sh.slate_s.fetch_add(static_cast<uint64_t>(v["slate_s"].as_int()), std::memory_order_relaxed);
+            sh.revenue_micros.fetch_add(static_cast<uint64_t>(v["cpm_total"].as_number() * 1000.0),
+                                        std::memory_order_relaxed);
+          }
         }
       } else {
         sh.errors.fetch_add(1, std::memory_order_relaxed);
@@ -286,6 +303,7 @@ int main(int argc, char** argv) {
     else if (a == "--households") o.households = std::atoi(v);
     else if (a == "--pod") o.pod = std::atoi(v);
     else if (a == "--event") o.event = v;
+    else if (a == "--deadline-ms") o.deadline_ms = std::atof(v);
     else {
       std::fprintf(stderr, "unknown flag %s\n", a.c_str());
       return 2;
@@ -314,7 +332,7 @@ int main(int argc, char** argv) {
 
   struct Row {
     double t, target, achieved, p50, p99, p999;
-    uint64_t backlog;
+    uint64_t backlog, late, paid, pod, slate, revenue;
   };
   std::vector<Row> rows;
   while (now_ns() < start) std::this_thread::sleep_for(std::chrono::milliseconds(10));
@@ -327,11 +345,13 @@ int main(int argc, char** argv) {
     double t = static_cast<double>(sec);
     Row r{t, curve.rate_at(t - 0.5), static_cast<double>(okn - last_ok), static_cast<double>(snap.quantile(0.5)) / 1e6,
           static_cast<double>(snap.quantile(0.99)) / 1e6, static_cast<double>(snap.quantile(0.999)) / 1e6,
-          sh.backlog.load()};
+          sh.backlog.load(), sh.window_late.exchange(0), sh.w_paid.exchange(0), sh.w_pod.exchange(0),
+          sh.w_slate.exchange(0), sh.w_revenue.exchange(0)};
     last_ok = okn;
     rows.push_back(r);
-    std::fprintf(stderr, "t=%3.0fs target %7.0f/s  done %7.0f/s  p50 %7.2fms  p99 %7.2fms  backlog %llu\n", r.t, r.target,
-                 r.achieved, r.p50, r.p99, static_cast<unsigned long long>(r.backlog));
+    std::fprintf(stderr, "t=%3.0fs target %7.0f/s  done %7.0f/s  p50 %7.2fms  p99 %7.2fms  late %5llu  backlog %llu\n",
+                 r.t, r.target, r.achieved, r.p50, r.p99, static_cast<unsigned long long>(r.late),
+                 static_cast<unsigned long long>(r.backlog));
     if (t > curve.end() + 6 || (t > curve.end() && sh.sent.load() == sh.ok.load() + sh.errors.load())) break;
   }
   sh.stop = true;
@@ -345,13 +365,16 @@ int main(int argc, char** argv) {
               static_cast<double>(all.quantile(0.9)) / 1e6, static_cast<double>(all.quantile(0.99)) / 1e6,
               static_cast<double>(all.quantile(0.999)) / 1e6, static_cast<double>(all.max) / 1e6);
   if (pod > 0) {
-    std::printf("paid fill %.1f%%  slate %.2f%%\n", 100.0 * static_cast<double>(sh.paid_s.load()) / pod,
-                100.0 * static_cast<double>(sh.slate_s.load()) / pod);
+    std::printf("paid fill %.1f%%  slate %.2f%%  late %llu  revenue per pod $%.4f\n",
+                100.0 * static_cast<double>(sh.paid_s.load()) / pod, 100.0 * static_cast<double>(sh.slate_s.load()) / pod,
+                static_cast<unsigned long long>(sh.late.load()),
+                static_cast<double>(sh.revenue_micros.load()) / 1e6 / static_cast<double>(std::max<uint64_t>(1, sh.ok.load())));
   }
 
   if (!o.json_out.empty()) {
     std::string j = "{\"sent\":" + std::to_string(sh.sent.load()) + ",\"ok\":" + std::to_string(sh.ok.load()) +
-                    ",\"errors\":" + std::to_string(sh.errors.load()) + ",\"latency_ms\":{";
+                    ",\"errors\":" + std::to_string(sh.errors.load()) + ",\"late\":" + std::to_string(sh.late.load()) +
+                    ",\"latency_ms\":{";
     const double qs[] = {0.5, 0.9, 0.99, 0.999};
     const char* names[] = {"p50", "p90", "p99", "p999"};
     for (int i = 0; i < 4; ++i) {
@@ -372,7 +395,9 @@ int main(int argc, char** argv) {
       bs::json::append_number(j, r.p50);
       j += ",\"p99_ms\":";
       bs::json::append_number(j, r.p99);
-      j += ",\"backlog\":" + std::to_string(r.backlog) + "}";
+      j += ",\"backlog\":" + std::to_string(r.backlog) + ",\"late\":" + std::to_string(r.late) +
+           ",\"paid_s\":" + std::to_string(r.paid) + ",\"pod_s\":" + std::to_string(r.pod) +
+           ",\"slate_s\":" + std::to_string(r.slate) + ",\"revenue_micros\":" + std::to_string(r.revenue) + "}";
     }
     j += "]}\n";
     std::ofstream(o.json_out) << j;
