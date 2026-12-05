@@ -3,9 +3,10 @@
 // Keeps a small pool of keep-alive connections to a single upstream. When
 // every connection is busy, requests wait in a queue; the deadline covers
 // that wait too, which is exactly how a saturated demand partner shows up
-// to an ad server. A request that times out while on the wire takes its
-// connection down with it, since a late reply would otherwise be read as the
-// answer to the next request.
+// to an ad server. A request that times out while on the wire leaves its
+// connection "draining": the late reply is read and thrown away, then the
+// connection is reused. Closing it instead would turn every timeout into a
+// reconnect, and under overload that churn makes things worse.
 #pragma once
 
 #include <cstdint>
@@ -48,6 +49,7 @@ class Upstream {
   size_t queued() const { return queue_.size(); }
   int in_flight() const;
   int open_conns() const;
+  int draining() const;
 
  private:
   struct Req {
@@ -65,6 +67,8 @@ class Upstream {
     size_t off = 0;
     std::string in;
     std::shared_ptr<Req> req;
+    bool draining = false;        // owner gave up; discard the reply when it lands
+    Loop::TimerId drain_timer = 0;
   };
 
   void pump();

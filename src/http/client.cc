@@ -49,6 +49,12 @@ int Upstream::in_flight() const {
   return n;
 }
 
+int Upstream::draining() const {
+  int n = 0;
+  for (const auto& c : conns_) n += c.draining ? 1 : 0;
+  return n;
+}
+
 int Upstream::open_conns() const {
   int n = 0;
   for (const auto& c : conns_) n += c.fd >= 0 ? 1 : 0;
@@ -208,6 +214,15 @@ void Upstream::on_event(size_t idx, uint32_t ev) {
         size_t cl_pos = find_ci(c.in, he, "content-length:");
         size_t cl = cl_pos == std::string::npos ? 0 : static_cast<size_t>(std::atoll(c.in.c_str() + cl_pos + 15));
         if (c.in.size() >= he + 4 + cl) {
+          if (c.draining) {
+            c.in.erase(0, he + 4 + cl);
+            c.draining = false;
+            c.busy = false;
+            loop_.cancel_timer(c.drain_timer);
+            if (closed) drop(idx, false);
+            pump();
+            return;
+          }
           UpstreamResult res;
           res.status = c.in.size() > 12 ? std::atoi(c.in.c_str() + 9) : 0;
           res.body = c.in.substr(he + 4, cl);
@@ -241,6 +256,7 @@ void Upstream::drop(size_t idx, bool fail_request) {
     loop_.unwatch(c.fd);
     ::close(c.fd);
   }
+  if (c.draining) loop_.cancel_timer(c.drain_timer);
   auto r = std::move(c.req);
   c = Conn{};
   if (r && fail_request) {
@@ -270,7 +286,17 @@ void Upstream::on_timeout(uint64_t id) {
     if (!c.req || c.req->id != id) continue;
     auto r = c.req;
     c.req.reset();
-    drop(i, false);  // the reply may still arrive; this socket is no longer trustworthy
+    if (c.off < c.out.size()) {
+      drop(i, false);  // request not even fully sent: nothing to drain
+    } else {
+      // Keep the socket; the late reply is discarded when it arrives. If it
+      // never does, give up on the connection after a while.
+      c.draining = true;
+      std::weak_ptr<bool> alive = alive_;
+      c.drain_timer = loop_.add_timer(2'000'000'000ull, [this, alive, i] {
+        if (auto live = alive.lock(); live && *live && conns_[i].draining) drop(i, false);
+      });
+    }
     UpstreamResult res;
     res.timed_out = true;
     res.latency_ns = Loop::now_ns() - r->start_ns;
