@@ -85,6 +85,54 @@ Bids are bought in bulk calls (20 pods per call), which costs the bidder far
 less than 20 single calls, and spread evenly over the lead time. Bundles
 cannot be used before the break starts, so earlier traffic cannot eat them.
 
+## Python layer
+
+The engine is also a Python module (pybind11), about 9 µs per decision from
+Python, which makes it cheap to simulate whole games on the real decision
+code. `python/breakstorm/forecast.py` forecasts the audience for each break
+from the concurrent-streams reports (Holt's linear method, 0.8% error one
+minute out, 2.7% five minutes out). `python/breakstorm/sim.py` plays every
+break of a game through the engine with a capacity-limited bidder.
+
+What that showed, in [docs/analysis.md](docs/analysis.md):
+
+- Prefetch reached 97.8% paid fill with 25,000 bidder calls per second.
+  Bidding live only needed about 400,000 to get there.
+- With short bidder capacity, fill stops improving at a margin of about 1.1
+  to 1.2, while unused bundles keep growing by about four points per 0.1.
+- The audience forecast barely matters at a one to five minute lead. Most of
+  the unused bundles come from splitting the buy by cohort.
+
+```python
+from breakstorm import Catalog, Engine
+eng = Engine(Catalog.from_file("data/catalog_live.json"))
+eng.decide(household="hh-1", segments=["gamer"], metro=501, pod_s=120, event_id="evt-nfl-sun-late")
+```
+
+## Ops agent over MCP
+
+`agent/` is an MCP server for running BreakStorm with an AI agent in the
+loop, built so the agent can never change production on its own:
+
+- Read tools: live state, config, dry-run break plans, change list, audit log.
+- The agent can only *propose* a change (a config knob or a prefetch buy).
+  Proposals are checked against bounds and a maximum step per change, and a
+  change to the safety margin comes with the predicted fill and waste from
+  the simulation above.
+- Nothing is applied until a person approves it with the separate `bsops`
+  command, which the MCP server does not expose. Approvals expire after 15
+  minutes, and a change is refused if the live config moved after it was
+  proposed.
+- Every tool call, proposal, approval and apply is appended to an audit log.
+
+```sh
+BREAKSTORM_URL=http://127.0.0.1:8040 venv/bin/python -m bsops.server   # stdio MCP server, run from agent/
+venv/bin/python -m bsops list                                          # human side
+venv/bin/python -m bsops approve chg-1a2b3c4d --by giridhar
+```
+
+The tests in `agent/tests` drive a real MCP session against a running server.
+
 ## Pieces
 
 | Path | What it is |
@@ -104,6 +152,8 @@ cannot be used before the break starts, so earlier traffic cannot eat them.
 | `tools/loadgen.cc` | `bsload`, open-loop load generator. Latency is measured from when a request was due, so a slow server cannot hide behind lower load. |
 | `tools/gen_catalog.py` | Deterministic synthetic catalogs (invented brands). |
 | `tools/storm.py` | The experiment above. |
+| `python/` | pybind11 module, forecasting, game simulation, analysis. |
+| `agent/` | MCP ops server, approval CLI, audit log. |
 
 ## Build and run
 
