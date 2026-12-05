@@ -38,7 +38,7 @@ export default function Model() {
       ) : (
         <>
           <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-5">
-            <Kpi label="AUC" value={m.auc.toFixed(3)} hint="ranking quality, last 20k outcomes" spark={pts.slice(-60).map((p) => p.auc)} tone="info" />
+            <Kpi label="AUC" value={m.window >= 2000 ? m.auc.toFixed(3) : "warming up"} hint="ranking quality, last 20k outcomes" spark={pts.slice(-60).map((p) => p.auc)} tone="info" />
             <Kpi label="Normalized entropy" value={ne ? ne.toFixed(3) : "n/a"} hint="log loss vs always guessing the average" tone="violet" />
             <Kpi label="Predicted vs observed" value={`${fmt.pct(m.mean_pred * 100, 2)} / ${fmt.pct(m.mean_label * 100, 2)}`} hint="mean response rate" tone="good" />
             <Kpi label="Updates" value={fmt.compact(m.updates)} hint="outcomes learned from" tone="accent" />

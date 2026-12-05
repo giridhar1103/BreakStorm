@@ -1,4 +1,5 @@
-import { ArrowRight } from "lucide-react";
+import { useState } from "react";
+import { ArrowRight, X } from "lucide-react";
 import { api } from "../lib/api";
 import { usePoll } from "../lib/hooks";
 import { fmt } from "../lib/format";
@@ -27,6 +28,8 @@ export default function Overview() {
     return xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : 0;
   };
   const x = pts.map((p) => p.t);
+  const totalQps = pts.reduce((a, p) => a + p.qps, 0);
+  const prefetchShare = pts.length > 5 && totalQps > 0 ? (100 * pts.reduce((a, p) => a + p.prefetch_hits_per_s, 0)) / totalQps : null;
   const events = Object.entries(state?.events ?? {});
 
   return (
@@ -36,13 +39,15 @@ export default function Overview() {
         lead="A simulated live game runs against this engine around the clock. Viewers ask for ad breaks, each break is decided and priced in microseconds, the response model learns from what viewers do, and the pacer keeps every budget on plan."
       />
 
+      <Intro />
+
       <div className="grid grid-cols-2 gap-3 md:grid-cols-3 2xl:grid-cols-6">
-        <Kpi label="Breaks / s" value={last ? fmt.num(avg("qps"), 0) : "..."} hint="15 s average" spark={window("qps")} />
-        <Kpi label="Paid fill" value={last ? fmt.pct(avg("fill")) : "..."} hint="share of break time sold" spark={window("fill")} tone="good" />
-        <Kpi label="Revenue / 1k breaks" value={last ? fmt.usd(avg("rpm")) : "..."} hint="what advertisers paid" spark={window("rpm")} tone="violet" />
-        <Kpi label="p99 latency" value={last ? fmt.ms(last.p99_ms) : "..."} hint="request to response" spark={window("p99_ms")} tone="warn" />
-        <Kpi label="Model AUC" value={last ? last.auc.toFixed(3) : "..."} hint="last 20k outcomes" spark={window("auc")} tone="info" />
-        <Kpi label="Prefetch hits / s" value={last ? fmt.num(avg("prefetch_hits_per_s"), 1) : "..."} hint="bids bought ahead" spark={window("prefetch_hits_per_s")} tone="accent" />
+        <Kpi label="Breaks per sec" value={last ? fmt.num(avg("qps"), 0) : "..."} hint="15 s average" spark={window("qps")} help="Ad breaks requested by viewers each second. The spikes are the moments the game cuts to commercial." />
+        <Kpi label="Paid fill" value={last ? fmt.pct(avg("fill")) : "..."} hint="break time sold" spark={window("fill")} tone="good" help="Share of break time filled with paid ads. The rest goes to house promos or, worst case, a slate." />
+        <Kpi label="Revenue per 1k" value={last ? fmt.usd(avg("rpm")) : "..."} hint="breaks, USD" spark={window("rpm")} tone="violet" help="What advertisers paid per thousand ad breaks, at second-price (VCG) rates." />
+        <Kpi label="p99 latency" value={last ? fmt.ms(last.p99_ms) : "..."} hint="slowest 1%" spark={window("p99_ms")} tone="warn" help="99% of breaks were answered faster than this, including any live bid call. Players give up after about 500 ms." />
+        <Kpi label="Model AUC" value={last ? last.auc.toFixed(3) : "..."} hint="ranking quality" spark={window("auc")} tone="info" help="How well the response model ranks ads: 0.5 is a coin flip, 1.0 is perfect. Measured on the last 20,000 outcomes." />
+        <Kpi label="From prefetch" value={prefetchShare != null ? fmt.pct(prefetchShare) : "..."} hint="of breaks, last 5 min" spark={window("prefetch_hits_per_s")} tone="accent" help="Breaks filled from demand bought before the break started. It spikes with each commercial break, when bidding live would time out." />
       </div>
 
       <div className="mt-4 grid gap-4 xl:grid-cols-3">
@@ -184,6 +189,33 @@ export default function Overview() {
         </div>
       )}
     </>
+  );
+}
+
+function Intro() {
+  const [hidden, setHidden] = useState(() => localStorage.getItem("bs-intro-hidden") === "1");
+  if (hidden) return null;
+  return (
+    <div className="relative mb-5 overflow-hidden rounded-2xl border border-accent/30 bg-accent/[0.06] p-5 pr-12">
+      <button
+        aria-label="Hide introduction"
+        onClick={() => { localStorage.setItem("bs-intro-hidden", "1"); setHidden(true); }}
+        className="absolute right-3 top-3 rounded-md p-1 text-muted hover:text-ink"
+      >
+        <X className="h-4 w-4" />
+      </button>
+      <div className="text-[11px] font-medium uppercase tracking-[0.1em] text-accent">New here?</div>
+      <p className="mt-1.5 max-w-3xl text-sm leading-relaxed text-ink">
+        BreakStorm decides which ads play in every commercial break of a live stream, in about 11 microseconds each: it predicts
+        who will respond, picks the best set of ads, charges fair second prices and keeps budgets on pace. Everything on this page
+        is the real engine running against a simulated live game. Built by Giridhar Achuthananda.
+      </p>
+      <div className="mt-3 flex flex-wrap gap-2 text-xs">
+        <a href="#/auction" className="rounded-lg bg-accent px-3 py-1.5 font-medium text-white hover:brightness-110">Run an auction</a>
+        <a href="#/campaigns" className="rounded-lg border border-line bg-panel px-3 py-1.5 text-muted hover:text-ink">See campaign results</a>
+        <a href="#/home" className="rounded-lg border border-line bg-panel px-3 py-1.5 text-muted hover:text-ink">About the project</a>
+      </div>
+    </div>
   );
 }
 

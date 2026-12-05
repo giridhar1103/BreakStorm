@@ -21,17 +21,24 @@ export function Card({ title, subtitle, right, children, className = "" }: {
   );
 }
 
-export function Kpi({ label, value, hint, spark, tone = "accent" }: {
-  label: string; value: ReactNode; hint?: ReactNode; spark?: number[]; tone?: "accent" | "good" | "warn" | "bad" | "info" | "violet";
+export function Kpi({ label, value, hint, spark, tone = "accent", help }: {
+  label: string; value: ReactNode; hint?: ReactNode; spark?: number[]; tone?: "accent" | "good" | "warn" | "bad" | "info" | "violet"; help?: ReactNode;
 }) {
   return (
     <div className="flex items-end justify-between gap-3 rounded-2xl border border-line bg-panel px-4 py-3.5">
       <div className="min-w-0">
-        <div className="text-[11px] font-medium uppercase tracking-[0.08em] text-faint">{label}</div>
+        <div className="flex items-center gap-1.5 text-[11px] font-medium uppercase tracking-[0.08em] text-faint">
+          <span className="truncate">{label}</span>
+          {help && <Hint>{help}</Hint>}
+        </div>
         <div className="num mt-1.5 text-[22px] font-semibold leading-none text-ink">{value}</div>
         {hint && <div className="mt-1.5 truncate text-xs text-muted">{hint}</div>}
       </div>
-      {spark && spark.length > 1 && <Sparkline values={spark} color={`var(--${tone})`} />}
+      {spark && spark.length > 1 && (
+        <span className="hidden sm:block">
+          <Sparkline values={spark} color={`var(--${tone})`} />
+        </span>
+      )}
     </div>
   );
 }
@@ -103,7 +110,7 @@ export function Hint({ children }: { children: ReactNode }) {
   return (
     <span className="group relative inline-flex align-middle">
       <Info aria-hidden className="h-3.5 w-3.5 text-faint group-hover:text-muted" />
-      <span role="tooltip" className="pointer-events-none absolute left-1/2 top-5 z-30 hidden w-64 -translate-x-1/2 rounded-lg border border-line bg-raised p-2.5 text-xs font-normal leading-relaxed text-muted shadow-xl group-hover:block">
+      <span role="tooltip" className="pointer-events-none absolute left-1/2 top-5 z-30 hidden w-56 max-w-[70vw] -translate-x-1/2 normal-case tracking-normal rounded-lg border border-line bg-raised p-2.5 text-xs font-normal leading-relaxed text-muted shadow-xl group-hover:block">
         {children}
       </span>
     </span>

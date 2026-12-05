@@ -1,12 +1,13 @@
 import { useEffect, useState, type ComponentType } from "react";
-import { Activity, Bot, Brain, FlaskConical, Gauge, Gavel, Github, Menu, X, Zap } from "lucide-react";
+import { Activity, Bot, Brain, FlaskConical, Gauge, Gavel, Github, Home, Menu, X, Zap } from "lucide-react";
 import { api } from "./lib/api";
 import { usePoll } from "./lib/hooks";
 import { fmt } from "./lib/format";
 import Overview from "./pages/Overview";
 import Auction from "./pages/Auction";
 import Storm from "./pages/Storm";
-import Pacing from "./pages/Pacing";
+import Campaigns from "./pages/Campaigns";
+import Landing from "./pages/Landing";
 import Model from "./pages/Model";
 import Experiments from "./pages/Experiments";
 import Agent from "./pages/Agent";
@@ -16,15 +17,19 @@ type Route = { id: string; label: string; icon: ComponentType<{ className?: stri
 const ROUTES: Route[] = [
   { id: "overview", label: "Overview", icon: Activity, page: Overview, blurb: "Live traffic and revenue" },
   { id: "auction", label: "Auction inspector", icon: Gavel, page: Auction, blurb: "Why each ad won or lost" },
+  { id: "campaigns", label: "Campaigns", icon: Gauge, page: Campaigns, blurb: "Delivery, outcomes, pacing" },
   { id: "storm", label: "Break storm", icon: Zap, page: Storm, blurb: "Everyone hits the break at once" },
-  { id: "pacing", label: "Budget pacing", icon: Gauge, page: Pacing, blurb: "Spend against plan" },
   { id: "model", label: "Response model", icon: Brain, page: Model, blurb: "Online learning, calibration" },
   { id: "experiments", label: "Experiments", icon: FlaskConical, page: Experiments, blurb: "Simulated games" },
   { id: "agent", label: "Agent ops", icon: Bot, page: Agent, blurb: "Approval-gated MCP" },
 ];
 
 function useRoute() {
-  const read = () => (window.location.hash.replace(/^#\/?/, "") || "overview").split("?")[0];
+  const ALIASES: Record<string, string> = { pacing: "campaigns", about: "home", "": "home" };
+  const read = () => {
+    const r = window.location.hash.replace(/^#\/?/, "").split("?")[0];
+    return ALIASES[r] ?? r;
+  };
   const [route, setRoute] = useState(read);
   useEffect(() => {
     const on = () => setRoute(read());
@@ -37,17 +42,18 @@ function useRoute() {
 export default function App() {
   const route = useRoute();
   const [drawer, setDrawer] = useState(false);
+  const isHome = route === "home" || !ROUTES.some((r) => r.id === route);
   const current = ROUTES.find((r) => r.id === route) ?? ROUTES[0];
   const Page = current.page;
   useEffect(() => {
-    document.title = `${current.label} · BreakStorm`;
+    if (!isHome) document.title = `${current.label} · BreakStorm`;
     setDrawer(false);
     window.scrollTo(0, 0);
-  }, [current]);
+  }, [current, isHome]);
 
   const nav = (
     <nav className="flex h-full flex-col">
-      <a href="#/overview" className="flex items-center gap-2.5 px-4 pb-5 pt-5">
+      <a href="#/home" className="flex items-center gap-2.5 px-4 pb-5 pt-5">
         <span className="grid h-8 w-8 place-items-center rounded-lg bg-accent text-sm font-bold text-white shadow-[0_0_24px_-4px_var(--accent)]">B</span>
         <span>
           <span className="block text-sm font-semibold tracking-tight">BreakStorm</span>
@@ -55,6 +61,16 @@ export default function App() {
         </span>
       </a>
       <ul className="space-y-0.5 px-2">
+        <li>
+          <a href="#/home" className="group flex items-center gap-3 rounded-lg px-2.5 py-2 text-[13px] text-muted transition-colors hover:bg-white/[0.03] hover:text-ink">
+            <Home className="h-4 w-4 shrink-0 text-faint group-hover:text-muted" />
+            <span className="min-w-0">
+              <span className="block truncate font-medium">Home</span>
+              <span className="block truncate text-[11px] text-faint">What it is, who built it</span>
+            </span>
+          </a>
+        </li>
+        <li aria-hidden className="mx-2.5 my-2 border-t border-line" />
         {ROUTES.map((r) => {
           const active = r.id === current.id;
           const Icon = r.icon;
@@ -77,12 +93,17 @@ export default function App() {
       </ul>
       <div className="mt-auto space-y-3 p-3">
         <LiveStatus />
+        <a href="#/home" className="block rounded-lg px-2.5 text-[11px] leading-relaxed text-faint hover:text-muted">
+          Built by <span className="text-muted">Giridhar Achuthananda</span>
+        </a>
         <a href="https://github.com/giridhar1103/BreakStorm" target="_blank" rel="noreferrer" className="flex items-center gap-2 rounded-lg px-2.5 py-2 text-xs text-muted hover:bg-white/[0.03] hover:text-ink">
           <Github className="h-4 w-4" /> Source on GitHub
         </a>
       </div>
     </nav>
   );
+
+  if (isHome) return <Landing />;
 
   return (
     <div className="min-h-full">
@@ -102,7 +123,7 @@ export default function App() {
             BreakStorm <span className="px-1.5">/</span> <span className="text-muted">{current.label}</span>
           </div>
           <div className="ml-auto hidden items-center gap-2 text-[11px] text-faint sm:flex">
-            <span className="rounded-md border border-line px-2 py-0.5">Synthetic data, simulated outcomes</span>
+            <span className="rounded-md border border-line px-2 py-0.5">Live demo · synthetic data, simulated outcomes</span>
           </div>
         </header>
         <main className="mx-auto max-w-[1280px] px-4 py-7 lg:px-8">
