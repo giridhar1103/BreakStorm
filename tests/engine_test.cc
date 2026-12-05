@@ -1,3 +1,4 @@
+#include <algorithm>
 #include "check.h"
 #include "decision/engine.h"
 #include "decision/vast.h"
@@ -144,4 +145,71 @@ TEST(engine_rejects_bad_requests) {
   CHECK(!bs::parse_pod_request(v, *cat, r, &err));
   bs::json::parse(R"({"imp":[{"video":{"poddur":30}}]})", v);
   CHECK(!bs::parse_pod_request(v, *cat, r, &err));
+}
+
+#include <random>
+
+// The engine scans price-sorted buckets and stops early. This checks that
+// it lands on the same optimum as filtering every spot and solving.
+TEST(engine_bucket_scan_matches_full_scan) {
+  std::mt19937 rng(99);
+  const char* cats[] = {"a", "b", "c", "d", "e", "f", "g"};
+  const char* segs[] = {"s0", "s1", "s2", "s3"};
+  const int durs[] = {15, 30, 60};
+  std::string j = R"({"version":"rand","policy":{"creative_cooldown_s":0},"advertisers":[)";
+  for (int a = 0; a < 20; ++a) {
+    if (a) j += ",";
+    j += R"({"id":"a)" + std::to_string(a) + R"(","category":")" + cats[a % 7] + "\"}";
+  }
+  j += R"(],"campaigns":[)";
+  for (int c = 0; c < 300; ++c) {
+    if (c) j += ",";
+    j += R"({"id":"c)" + std::to_string(c) + R"(","advertiser":"a)" + std::to_string(rng() % 20) +
+         R"(","cpm":)" + std::to_string(5 + rng() % 120);
+    if (rng() % 2) j += R"(,"segments":[")" + std::string(segs[rng() % 4]) + "\"]";
+    if (rng() % 4 == 0) j += R"(,"metros":["501"])";
+    if (rng() % 8 == 0) j += R"(,"event":"e1")";
+    j += R"(,"creatives":[{"id":"k)" + std::to_string(c) + R"(-0","duration":)" + std::to_string(durs[rng() % 3]) + "}";
+    if (rng() % 3 == 0) j += R"(,{"id":"k)" + std::to_string(c) + R"(-1","duration":)" + std::to_string(durs[rng() % 3]) + "}";
+    j += "]}";
+  }
+  j += R"(],"house":[{"id":"h","duration":5}]})";
+  std::string err;
+  auto cat = bs::Catalog::load_json(j, &err);
+  CHECK(cat != nullptr);
+  if (!cat) return;
+  bs::Engine eng(cat);
+  bs::PodBuilder::Scratch sc;
+  int mismatches = 0;
+  for (int iter = 0; iter < 2000; ++iter) {
+    bs::PodRequest r;
+    r.request_id = "x";
+    r.pod_dur_s = 15 * (2 + static_cast<int>(rng() % 10));
+    r.max_slots = 1 + static_cast<int>(rng() % 6);
+    if (rng() % 2) r.rqddurs = {15, 30};
+    r.min_cpm_per_sec = static_cast<double>(rng() % 3) * 0.5;
+    for (int s = 0; s < 4; ++s)
+      if (rng() % 2) r.segments.set(s);
+    r.metro = rng() % 2 ? 501 : 602;
+    r.event_id = rng() % 3 ? "e1" : "";
+    bs::Decision d = eng.decide(r, 1000);
+
+    std::vector<bs::Candidate> all;
+    for (uint32_t ci = 0; ci < cat->campaigns.size(); ++ci) {
+      const auto& c = cat->campaigns[ci];
+      if (!c.event_id.empty() && c.event_id != r.event_id) continue;
+      if (!c.segments.empty() && !c.segments.intersects(r.segments)) continue;
+      if (!c.metros.empty() && std::find(c.metros.begin(), c.metros.end(), r.metro) == c.metros.end()) continue;
+      for (uint32_t cr : c.creatives) {
+        int du = cat->creatives[cr].duration_s;
+        if (du > r.pod_dur_s) continue;
+        if (!r.rqddurs.empty() && std::find(r.rqddurs.begin(), r.rqddurs.end(), du) == r.rqddurs.end()) continue;
+        if (c.cpm < r.min_cpm_per_sec * du) continue;
+        all.push_back(bs::Candidate{cr, ci, c.category, du, c.price_micros()});
+      }
+    }
+    auto ref = bs::PodBuilder::solve(all.data(), static_cast<int>(all.size()), r.pod_dur_s, r.max_slots, sc);
+    if (ref.revenue_micros != d.revenue_micros || ref.filled_s != d.paid_s) ++mismatches;
+  }
+  CHECK_EQ(mismatches, 0);
 }

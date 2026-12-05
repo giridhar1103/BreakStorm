@@ -94,8 +94,10 @@ void render_json(const Catalog& cat, const PodRequest& req, const Decision& d, s
   append_number(out, d.house_s);
   out += ",\"slate_s\":";
   append_number(out, d.slate_s);
-  out += ",\"eligible\":";
+  out += ",\"candidates\":";
   append_number(out, d.eligible);
+  out += ",\"scanned\":";
+  append_number(out, d.scanned);
   out += ",\"cpm_total\":";
   append_number(out, static_cast<double>(d.revenue_micros) / 1000.0);
   out += ",\"decide_us\":";
