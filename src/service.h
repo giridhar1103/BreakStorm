@@ -4,6 +4,7 @@
 //   POST /v1/leap/concurrent-streams      live viewer counts per event (LEAP shaped)
 //   POST /v1/breaks                       a break is coming: plan and run prefetch
 //   GET  /v1/state                        JSON snapshot for dashboards
+//   GET/POST /v1/admin/config             runtime knobs (localhost only in deployment)
 //   GET  /metrics                         Prometheus text
 //   GET  /healthz, GET /v1/catalog
 //
@@ -67,6 +68,8 @@ class Service {
   void handle_break(const http::Request& req, http::Response& resp);
   void handle_state(http::Response& resp);
   void handle_metrics(http::Response& resp);
+  void handle_admin_config(const http::Request& req, http::Response& resp);
+  void write_config(std::string& out) const;
   bool serve_static(std::string_view path, http::Response& resp) const;
   void load_web_dir(const std::string& dir);
 
@@ -81,6 +84,13 @@ class Service {
   Engine engine_;
   ServiceOptions opts_;
   http::Server* server_ = nullptr;
+
+  // Knobs that can change while serving. Workers read them per request.
+  std::atomic<bool> prefetch_on_;
+  std::atomic<double> safety_;
+  std::atomic<int> timeout_ms_;
+  std::atomic<int> max_queue_;
+  std::atomic<uint64_t> config_version_{1};
   BidCache cache_;
   CohortMix mix_;
 

@@ -40,7 +40,13 @@ std::vector<int> bid_durations(const PodRequest& r) {
 }  // namespace
 
 Service::Service(std::shared_ptr<const Catalog> catalog, EngineOptions eopts, ServiceOptions sopts)
-    : catalog_(catalog), engine_(catalog, eopts), opts_(std::move(sopts)) {
+    : catalog_(catalog),
+      engine_(catalog, eopts),
+      opts_(std::move(sopts)),
+      prefetch_on_(opts_.prefetch),
+      safety_(opts_.prefetch_safety),
+      timeout_ms_(opts_.demand_timeout_ms),
+      max_queue_(opts_.demand_max_queue >= 0 ? opts_.demand_max_queue : opts_.demand_conns) {
   if (!opts_.web_dir.empty()) load_web_dir(opts_.web_dir);
 }
 
@@ -88,6 +94,7 @@ void Service::handle(const http::Request& req, http::Response& resp) {
   if (p == "/v1/leap/concurrent-streams") return handle_leap(req, resp);
   if (p == "/v1/breaks") return handle_break(req, resp);
   if (p == "/v1/state") return handle_state(resp);
+  if (p == "/v1/admin/config") return handle_admin_config(req, resp);
   if (p == "/metrics") return handle_metrics(resp);
   if (p == "/healthz") {
     resp.body = "{\"ok\":true,\"catalog\":";
@@ -169,7 +176,7 @@ void Service::handle_pod(const http::Request& req, http::Response& resp) {
   if (needed && opts_.demand_port > 0) {
     needed_programmatic_.add();
     std::vector<Bid> bundle;
-    if (opts_.prefetch && cache_.take(cohort.key(), now, bundle)) {
+    if (prefetch_on_.load(std::memory_order_relaxed) && cache_.take(cohort.key(), now, bundle)) {
       cache_hits_.add();
       engine_.fill_programmatic(*d, *pr, bundle);
     } else {
@@ -178,8 +185,7 @@ void Service::handle_pod(const http::Request& req, http::Response& resp) {
             *http::Loop::current(), http::UpstreamOptions{opts_.demand_host, static_cast<uint16_t>(opts_.demand_port),
                                                          opts_.demand_conns});
       }
-      const size_t max_queue =
-          static_cast<size_t>(opts_.demand_max_queue >= 0 ? opts_.demand_max_queue : opts_.demand_conns);
+      const size_t max_queue = static_cast<size_t>(max_queue_.load(std::memory_order_relaxed));
       if (tl_live->queued() >= max_queue) {
         // A full pool is already waiting: this call would spend its budget in
         // the queue and still miss. Answer now with what we have.
@@ -200,7 +206,8 @@ void Service::handle_pod(const http::Request& req, http::Response& resp) {
       std::string body = bid_request_body(*catalog_, cohort, slots_left, durs, exclude, 1);
       http::Responder responder = http::defer();
       handler_ns_.record(http::Loop::now_ns() - t0);
-      tl_live->post("/bid", std::move(body), static_cast<uint64_t>(opts_.demand_timeout_ms) * 1'000'000ull,
+      const uint64_t budget_ns = static_cast<uint64_t>(timeout_ms_.load(std::memory_order_relaxed)) * 1'000'000ull;
+      tl_live->post("/bid", std::move(body), budget_ns,
                     [this, pr, d, responder, render, t0](http::UpstreamResult r) {
                       live_call_ns_.record(r.latency_ns);
                       std::vector<Bid> bids;
@@ -269,7 +276,7 @@ void Service::handle_leap(const http::Request& req, http::Response& resp) {
 
 void Service::handle_break(const http::Request& req, http::Response& resp) {
   if (req.method != "POST") return error_body(resp, 405, "use POST");
-  if (opts_.demand_port <= 0 || !opts_.prefetch) return error_body(resp, 409, "prefetch is off");
+  if (opts_.demand_port <= 0 || !prefetch_on_.load()) return error_body(resp, 409, "prefetch is off");
   json::Value v;
   std::string err;
   if (!json::parse(req.body, v, &err)) return error_body(resp, 400, err);
@@ -312,7 +319,7 @@ void Service::handle_break(const http::Request& req, http::Response& resp) {
     }
   }
   const double need_rate = sample.empty() ? mix_.need_rate() : static_cast<double>(short_pods) / static_cast<double>(sample.size());
-  const double total = static_cast<double>(streams) * need_rate * opts_.prefetch_safety;
+  const double total = static_cast<double>(streams) * need_rate * safety_.load();
   const uint32_t not_before = break_at > 0 ? break_at - 1 : 0;
   const uint32_t expires = break_at + static_cast<uint32_t>(duration) + 30;
   std::vector<PrefetchJob> jobs;
@@ -328,8 +335,10 @@ void Service::handle_break(const http::Request& req, http::Response& resp) {
   const size_t n_cohorts = short_by_cohort.size();
   const double window = std::max(0.5, lead - opts_.prefetch_margin_s);
 
+  const bool dry_run = v["dry_run"].as_bool(false);
+  const size_t calls = jobs.size();
   // Spread the calls evenly across the lead window on worker 0.
-  if (server_ && !jobs.empty()) {
+  if (!dry_run && server_ && !jobs.empty()) {
     const uint64_t step_ns = static_cast<uint64_t>(window * 1e9 / static_cast<double>(jobs.size()));
     server_->loop(0).post([this, jobs = std::move(jobs), step_ns]() mutable {
       http::Loop* loop = http::Loop::current();
@@ -346,6 +355,10 @@ void Service::handle_break(const http::Request& req, http::Response& resp) {
   json::append_quoted(resp.body, event);
   resp.body += ",\"streams\":" + std::to_string(streams) + ",\"need_rate\":";
   json::append_number(resp.body, std::round(need_rate * 1000) / 1000);
+  resp.body += ",\"dry_run\":";
+  resp.body += dry_run ? "true" : "false";
+  resp.body += ",\"calls\":" + std::to_string(calls) + ",\"safety\":";
+  json::append_number(resp.body, safety_.load());
   resp.body += ",\"sampled\":" + std::to_string(sample.size()) + ",\"bundles_planned\":" + std::to_string(planned) +
                ",\"cohorts\":" + std::to_string(n_cohorts) +
                ",\"window_s\":";
@@ -389,6 +402,47 @@ void Service::prefetch_call(Cohort cohort, int pods, uint32_t not_before, uint32
     }
     pump_prefetch();
   });
+}
+
+void Service::write_config(std::string& b) const {
+  b += "{\"version\":" + std::to_string(config_version_.load()) + ",\"prefetch\":";
+  b += prefetch_on_.load() ? "true" : "false";
+  b += ",\"prefetch_safety\":";
+  json::append_number(b, safety_.load());
+  b += ",\"demand_timeout_ms\":" + std::to_string(timeout_ms_.load()) +
+       ",\"demand_max_queue\":" + std::to_string(max_queue_.load()) + "}";
+}
+
+void Service::handle_admin_config(const http::Request& req, http::Response& resp) {
+  if (req.method == "GET") {
+    write_config(resp.body);
+    return;
+  }
+  if (req.method != "POST") return error_body(resp, 405, "use GET or POST");
+  json::Value v;
+  std::string err;
+  if (!json::parse(req.body, v, &err)) return error_body(resp, 400, err);
+  // Validate everything before changing anything.
+  const auto& sf = v["prefetch_safety"];
+  const auto& to = v["demand_timeout_ms"];
+  const auto& mq = v["demand_max_queue"];
+  const auto& pf = v["prefetch"];
+  if (!sf.is_null() && (!sf.is_number() || sf.as_number() < 0.5 || sf.as_number() > 3.0)) {
+    return error_body(resp, 422, "prefetch_safety must be between 0.5 and 3.0");
+  }
+  if (!to.is_null() && (!to.is_number() || to.as_int() < 10 || to.as_int() > 2000)) {
+    return error_body(resp, 422, "demand_timeout_ms must be between 10 and 2000");
+  }
+  if (!mq.is_null() && (!mq.is_number() || mq.as_int() < 0 || mq.as_int() > 100000)) {
+    return error_body(resp, 422, "demand_max_queue must be between 0 and 100000");
+  }
+  if (!pf.is_null() && !pf.is_bool()) return error_body(resp, 422, "prefetch must be true or false");
+  if (!sf.is_null()) safety_.store(sf.as_number());
+  if (!to.is_null()) timeout_ms_.store(static_cast<int>(to.as_int()));
+  if (!mq.is_null()) max_queue_.store(static_cast<int>(mq.as_int()));
+  if (!pf.is_null()) prefetch_on_.store(pf.as_bool());
+  config_version_.fetch_add(1);
+  write_config(resp.body);
 }
 
 void Service::handle_state(http::Response& resp) {
