@@ -27,16 +27,20 @@ from a simulated world; details are in the Caveats section.
 
 ## The console
 
-Seven pages, served by the engine itself:
+A landing page explains the project in plain language and runs a real
+auction on the engine every few seconds for a different sample viewer. Behind
+it are seven pages, all served by the engine itself:
 
 - **Overview**: live breaks per second, paid fill, revenue per 1,000 breaks,
   latency, model AUC and prefetch hits, plus the event's concurrent streams.
 - **Auction inspector**: run one break for any viewer and see every creative's
-  fate: filtered by audience, market, cap or budget; outranked in its category
-  by whom; or in the break, with its predicted response, value and VCG price.
+  fate: filtered by audience or market (with the targeting spelled out), cap
+  or budget; outranked in its category by whom, and what bid would have won;
+  or in the break, with its predicted response, value and VCG price.
 - **Break storm**: the replayed experiment below.
-- **Budget pacing**: spend against an even line for every auction campaign,
-  with its live bid multiplier.
+- **Campaigns**: what each advertiser gets today: impressions, response rate,
+  price actually paid per click or action against the bid, budget pacing, and
+  a detail view with targeting and frequency caps.
 - **Response model**: AUC, normalized entropy, calibration against predicted
   rates.
 - **Experiments**: whole simulated games run through the engine from Python.
@@ -125,6 +129,9 @@ position. Workers update weights without locks.
 - **Cold start.** The model starts from a 2% prior instead of the 50% an
   untrained logistic model gives, which would make every CPC bid look 25 times
   too valuable.
+- **Checkpoints.** The weight table is saved every minute (written to a temp
+  file, then renamed) and loaded on start, so a deploy does not throw away
+  what the model has learned.
 - **Ground truth stays hidden.** Outcomes come from `src/sim/world.cc`:
   creative quality, brand strength, a sparse set of strong audience to
   category affinities, market, daypart and live effects, fatigue and position
@@ -192,7 +199,7 @@ loop, built so the agent can never change production on its own:
   failures.
 - **Load generator:** open loop, latency measured from when each request was
   due, so a slow server cannot hide behind lower load.
-- **Tests:** 49 C++ tests (including brute-force checks for the solver and
+- **Tests:** 50 C++ tests (including brute-force checks for the solver and
   VCG), 9 Python tests, 5 end to end agent tests. CI builds and tests plain
   and under ASan and UBSan on every push.
 
@@ -247,6 +254,7 @@ cd ../agent && ../venv/bin/python -m pytest -q tests
 | `POST /v1/explain` | dry run of the same request with every creative's verdict |
 | `GET /v1/state`, `/v1/timeseries` | live counters and five minutes of per-second history |
 | `GET /v1/model`, `/v1/pacing` | model health and calibration; pacing per campaign |
+| `GET /v1/campaigns` | delivery, outcomes, spend, pacing and targeting for every campaign |
 | `POST /v1/leap/concurrent-streams` | viewer counts per event |
 | `POST /v1/breaks` | a coming break: plan (and with no `dry_run`, buy) prefetch |
 | `GET/POST /v1/admin/config` | runtime knobs (localhost only in the deployment) |
