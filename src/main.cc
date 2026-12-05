@@ -19,6 +19,7 @@ void usage() {
                "                  [--freq-capacity N] [--tracking-base URL]\n"
                "                  [--demand HOST:PORT] [--demand-timeout-ms N] [--demand-conns N]\n"
                "                  [--demand-max-queue N] [--web DIR]\n"
+               "                  [--simulate-outcomes] [--world-seed N] [--first-price]\n"
                "                  [--no-prefetch]\n");
 }
 
@@ -37,6 +38,14 @@ int main(int argc, char** argv) {
       vopts.prefetch = false;
       continue;
     }
+    if (a == "--simulate-outcomes") {
+      vopts.simulate_outcomes = true;
+      continue;
+    }
+    if (a == "--first-price") {
+      eopts.vcg = false;
+      continue;
+    }
     if (i + 1 >= argc) {
       usage();
       return 2;
@@ -52,6 +61,7 @@ int main(int argc, char** argv) {
     else if (a == "--demand-conns") vopts.demand_conns = std::atoi(v.c_str());
     else if (a == "--demand-max-queue") vopts.demand_max_queue = std::atoi(v.c_str());
     else if (a == "--web") vopts.web_dir = v;
+    else if (a == "--world-seed") vopts.world_seed = static_cast<uint64_t>(std::atoll(v.c_str()));
     else if (a == "--demand") {
       size_t colon = v.rfind(':');
       if (colon == std::string::npos) {
@@ -91,6 +101,7 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "server: %s\n", err.c_str());
     return 1;
   }
+  service.start_ticker();
   std::fprintf(stderr, "breakstorm on %s:%u, %d threads, catalog %s (%zu campaigns), demand %s\n", sopts.host.c_str(),
                server.port(), sopts.threads, catalog->version.c_str(), catalog->campaigns.size(),
                vopts.demand_port > 0 ? (vopts.demand_host + ":" + std::to_string(vopts.demand_port) +

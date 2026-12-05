@@ -8,10 +8,14 @@
 #include <cmath>
 #include <ctime>
 #include <fstream>
+#include <map>
 #include <sstream>
 
 #include "http/client.h"
 #include "json/json.h"
+#include "model/features.h"
+
+#include <random>
 
 namespace bs {
 
@@ -48,6 +52,63 @@ Service::Service(std::shared_ptr<const Catalog> catalog, EngineOptions eopts, Se
       timeout_ms_(opts_.demand_timeout_ms),
       max_queue_(opts_.demand_max_queue >= 0 ? opts_.demand_max_queue : opts_.demand_conns) {
   if (!opts_.web_dir.empty()) load_web_dir(opts_.web_dir);
+  if (opts_.simulate_outcomes) world_ = std::make_unique<World>(*catalog_, opts_.world_seed);
+}
+
+void Service::simulate(const PodRequest& req, const Decision& d, uint32_t now) {
+  if (!world_) return;
+  thread_local std::mt19937_64 rng(std::random_device{}());
+  const int daypart = daypart_of(now);
+  for (const PodSlot& slot : d.slots) {
+    if (slot.source != SlotSource::Direct) continue;
+    const double rate = world_->response_rate(req.segments, req.metro, daypart, req.live, slot.campaign, slot.creative,
+                                              slot.exposures, slot.sequence);
+    engine_.learn(req, slot, world_->respond(rate, rng), now);
+  }
+}
+
+void Service::start_ticker() {
+  if (!server_) return;
+  server_->loop(0).post([this] {
+    struct Repeat {
+      static void arm(Service* svc) {
+        http::Loop::current()->add_timer(1'000'000'000ull, [svc] {
+          svc->tick();
+          arm(svc);
+        });
+      }
+    };
+    Repeat::arm(this);
+  });
+}
+
+void Service::tick() {
+  const uint32_t now = static_cast<uint32_t>(std::time(nullptr));
+  engine_.tick(now);
+  const auto& st = engine_.stats();
+  Point pt;
+  pt.ts = now;
+  pt.pods = st.requests.value();
+  pt.pod_s = st.pod_seconds.value();
+  pt.paid_s = st.paid_seconds.value();
+  pt.prog_s = st.prog_seconds.value();
+  pt.revenue = st.revenue_micros.value();
+  pt.welfare = st.welfare_micros.value();
+  pt.responses = st.responses.value();
+  pt.learned = st.learned.value();
+  pt.live_calls = live_calls_.value();
+  pt.cache_hits = cache_hits_.value();
+  pt.p99_ms = static_cast<double>(window_ns_.snapshot().quantile(0.99)) / 1e6;
+  window_ns_.reset();
+  if (pt.ts % 5 == 0) {
+    pt.auc = engine_.model().health().auc;  // sorting the window costs a few ms: every five seconds is plenty
+  } else {
+    std::lock_guard<std::mutex> lock(series_mu_);
+    if (!series_.empty()) pt.auc = series_.back().auc;
+  }
+  std::lock_guard<std::mutex> lock(series_mu_);
+  series_.push_back(pt);
+  if (series_.size() > 301) series_.erase(series_.begin());
 }
 
 void Service::load_web_dir(const std::string& dir) {
@@ -95,6 +156,10 @@ void Service::handle(const http::Request& req, http::Response& resp) {
   if (p == "/v1/breaks") return handle_break(req, resp);
   if (p == "/v1/state") return handle_state(resp);
   if (p == "/v1/admin/config") return handle_admin_config(req, resp);
+  if (p == "/v1/explain") return handle_explain(req, resp);
+  if (p == "/v1/model") return handle_model(resp);
+  if (p == "/v1/pacing") return handle_pacing(resp);
+  if (p == "/v1/timeseries") return handle_timeseries(resp);
   if (p == "/metrics") return handle_metrics(resp);
   if (p == "/healthz") {
     resp.body = "{\"ok\":true,\"catalog\":";
@@ -191,10 +256,12 @@ void Service::handle_pod(const http::Request& req, http::Response& resp) {
         // the queue and still miss. Answer now with what we have.
         live_shed_.add();
         engine_.finish(*d, *pr);
+        simulate(*pr, *d, now);
         render(*pr, *d, resp);
         const uint64_t spent = http::Loop::now_ns() - t0;
         handler_ns_.record(spent);
         pod_total_ns_.record(spent);
+  window_ns_.record(spent);
         return;
       }
       // Live call. The worker moves on; the reply is sent from the callback.
@@ -220,9 +287,14 @@ void Service::handle_pod(const http::Request& req, http::Response& resp) {
                         engine_.fill_programmatic(*d, *pr, bids);
                       }
                       engine_.finish(*d, *pr);
+                      simulate(*pr, *d, unix_now());
                       http::Response out;
                       render(*pr, *d, out);
-                      pod_total_ns_.record(http::Loop::now_ns() - t0);
+                      {
+                        const uint64_t total = http::Loop::now_ns() - t0;
+                        pod_total_ns_.record(total);
+                        window_ns_.record(total);
+                      }
                       responder.send(std::move(out));
                     });
       return;
@@ -230,10 +302,12 @@ void Service::handle_pod(const http::Request& req, http::Response& resp) {
   }
 
   engine_.finish(*d, *pr);
+  simulate(*pr, *d, now);
   render(*pr, *d, resp);
   const uint64_t spent = http::Loop::now_ns() - t0;
   handler_ns_.record(spent);
   pod_total_ns_.record(spent);
+  window_ns_.record(spent);
 }
 
 void Service::remember(const std::shared_ptr<PodRequest>& req) {
@@ -514,6 +588,206 @@ void Service::handle_metrics(http::Response& resp) {
   prom_latency_summary(b, "bs_pod_total_seconds", "Arrival to response, including bid calls",
                        pod_total_ns_.snapshot());
   prom_latency_summary(b, "bs_live_bid_seconds", "Live bid call latency", live_call_ns_.snapshot());
+}
+
+namespace {
+
+void cpm_field(std::string& b, const char* key, int64_t micros) {
+  b += ",\"";
+  b += key;
+  b += "\":";
+  json::append_number(b, std::round(static_cast<double>(micros) / 10.0) / 100.0);  // micro-USD per imp -> CPM
+}
+
+int verdict_rank(Verdict v) {
+  switch (v) {
+    case Verdict::Won: return 0;
+    case Verdict::NotChosen: return 1;
+    case Verdict::Outranked: return 2;
+    case Verdict::BelowFloor: return 3;
+    default: return 4;
+  }
+}
+
+}  // namespace
+
+void Service::handle_explain(const http::Request& req, http::Response& resp) {
+  if (req.method != "POST") return error_body(resp, 405, "use POST");
+  json::Value root;
+  std::string err;
+  if (!json::parse(req.body, root, &err)) return error_body(resp, 400, err);
+  PodRequest pr;
+  if (!parse_pod_request(root, *catalog_, pr, &err)) return error_body(resp, 422, err);
+  const uint32_t now = unix_now();
+  const uint64_t t0 = http::Loop::now_ns();
+  Explanation ex = engine_.explain(pr, now);  // dry run: nothing is recorded
+  const uint64_t took = http::Loop::now_ns() - t0;
+  const Catalog& cat = *catalog_;
+
+  std::stable_sort(ex.rows.begin(), ex.rows.end(), [](const ExplainRow& a, const ExplainRow& b) {
+    if (verdict_rank(a.verdict) != verdict_rank(b.verdict)) return verdict_rank(a.verdict) < verdict_rank(b.verdict);
+    if (a.verdict == Verdict::Won) return a.slot < b.slot;
+    return a.value_micros > b.value_micros;
+  });
+  std::map<std::string, int> funnel;
+  for (const auto& r : ex.rows) funnel[verdict_name(r.verdict)]++;
+
+  std::string& b = resp.body;
+  b = "{\"pricing\":";
+  b += engine_.vcg() ? "\"vcg\"" : "\"first_price\"";
+  b += ",\"explain_us\":";
+  json::append_number(b, static_cast<double>(took / 100) / 10.0);
+  b += ",\"request\":{\"pod_s\":" + std::to_string(pr.pod_dur_s) + ",\"max_slots\":" + std::to_string(pr.max_slots) +
+       ",\"metro\":" + std::to_string(pr.metro) + ",\"live\":" + (pr.live ? "true" : "false") + ",\"event\":";
+  json::append_quoted(b, pr.event_id);
+  b += ",\"floor_cpm_per_s\":";
+  json::append_number(b, pr.min_cpm_per_sec);
+  b += ",\"segments\":[";
+  bool first = true;
+  for (size_t i = 0; i < cat.segment_names.size(); ++i) {
+    if (!pr.segments.test(static_cast<int>(i))) continue;
+    if (!first) b += ",";
+    first = false;
+    json::append_quoted(b, cat.segment_names[i]);
+  }
+  b += "]},\"decision\":{\"paid_s\":" + std::to_string(ex.decision.paid_s);
+  cpm_field(b, "revenue_cpm", ex.decision.revenue_micros);
+  cpm_field(b, "welfare_cpm", ex.decision.welfare_micros);
+  b += "},\"funnel\":{";
+  first = true;
+  for (const auto& [k, n] : funnel) {
+    if (!first) b += ",";
+    first = false;
+    json::append_quoted(b, k);
+    b += ":" + std::to_string(n);
+  }
+  b += "},\"rows\":[";
+  for (size_t i = 0; i < ex.rows.size(); ++i) {
+    const ExplainRow& r = ex.rows[i];
+    const Campaign& c = cat.campaigns[r.campaign];
+    if (i) b += ",";
+    b += "{\"campaign\":";
+    json::append_quoted(b, c.id);
+    b += ",\"advertiser\":";
+    json::append_quoted(b, cat.advertisers[c.advertiser].name);
+    b += ",\"category\":";
+    json::append_quoted(b, cat.categories[c.category]);
+    b += ",\"bid_type\":";
+    json::append_quoted(b, bid_type_name(c.bid_type));
+    b += ",\"bid\":";
+    json::append_number(b, c.bid);
+    b += ",\"creative\":";
+    json::append_quoted(b, cat.creatives[r.creative].id);
+    b += ",\"duration\":" + std::to_string(cat.creatives[r.creative].duration_s) + ",\"verdict\":";
+    json::append_quoted(b, verdict_name(r.verdict));
+    cpm_field(b, "value_cpm", r.value_micros);
+    cpm_field(b, "price_cpm", r.price_micros);
+    b += ",\"response\":";
+    json::append_number(b, std::round(r.response * 1e5) / 1e5);
+    b += ",\"pace\":";
+    json::append_number(b, std::round(r.pace * 1000) / 1000);
+    if (r.beaten_by != UINT32_MAX) {
+      b += ",\"beaten_by\":";
+      json::append_quoted(b, cat.campaigns[r.beaten_by].id);
+    }
+    if (r.slot) b += ",\"slot\":" + std::to_string(r.slot);
+    b += "}";
+  }
+  b += "]}";
+}
+
+void Service::handle_model(http::Response& resp) {
+  const auto h = engine_.model().health();
+  std::string& b = resp.body;
+  b = "{\"algorithm\":\"ftrl_proximal\",\"updates\":" + std::to_string(h.updates) + ",\"logloss\":";
+  json::append_number(b, h.logloss);
+  b += ",\"auc\":";
+  json::append_number(b, h.auc);
+  b += ",\"mean_pred\":";
+  json::append_number(b, h.mean_pred);
+  b += ",\"mean_label\":";
+  json::append_number(b, h.mean_label);
+  b += ",\"nonzero_weights\":" + std::to_string(h.nonzero) + ",\"simulated_outcomes\":";
+  b += world_ ? "true" : "false";
+  b += ",\"calibration\":[";
+  for (size_t i = 0; i < h.calibration.size(); ++i) {
+    if (i) b += ",";
+    b += "{\"pred\":";
+    json::append_number(b, h.calibration[i][0]);
+    b += ",\"observed\":";
+    json::append_number(b, h.calibration[i][1]);
+    b += ",\"count\":";
+    json::append_number(b, h.calibration[i][2]);
+    b += "}";
+  }
+  b += "]}";
+}
+
+void Service::handle_pacing(http::Response& resp) {
+  const uint32_t now = unix_now();
+  const Catalog& cat = *catalog_;
+  auto rows = engine_.pacing(now);
+  std::string& b = resp.body;
+  b = "{\"flight_s\":" + std::to_string(cat.policy.flight_s) + ",\"rows\":[";
+  for (size_t i = 0; i < rows.size(); ++i) {
+    const auto& r = rows[i];
+    const Campaign& c = cat.campaigns[r.campaign];
+    if (i) b += ",";
+    b += "{\"campaign\":";
+    json::append_quoted(b, c.id);
+    b += ",\"advertiser\":";
+    json::append_quoted(b, cat.advertisers[c.advertiser].name);
+    b += ",\"bid_type\":";
+    json::append_quoted(b, bid_type_name(c.bid_type));
+    b += ",\"budget\":";
+    json::append_number(b, static_cast<double>(r.budget_micros) / 1e6);
+    b += ",\"spent\":";
+    json::append_number(b, std::round(static_cast<double>(r.spent_micros) / 1e4) / 100.0);
+    b += ",\"target\":";
+    json::append_number(b, std::round(static_cast<double>(r.target_micros) / 1e4) / 100.0);
+    b += ",\"pace\":";
+    json::append_number(b, std::round(r.pace * 1000) / 1000);
+    b += "}";
+  }
+  b += "]}";
+}
+
+void Service::handle_timeseries(http::Response& resp) {
+  std::vector<Point> pts;
+  {
+    std::lock_guard<std::mutex> lock(series_mu_);
+    pts = series_;
+  }
+  std::string& b = resp.body;
+  b = "{\"points\":[";
+  for (size_t i = 1; i < pts.size(); ++i) {
+    const Point& a = pts[i - 1];
+    const Point& c = pts[i];
+    const double dt = std::max<double>(1, c.ts - a.ts);
+    const double pods = static_cast<double>(c.pods - a.pods);
+    const double pod_s = static_cast<double>(c.pod_s - a.pod_s);
+    if (i > 1) b += ",";
+    b += "{\"t\":" + std::to_string(c.ts) + ",\"qps\":";
+    json::append_number(b, std::round(pods / dt * 10) / 10);
+    b += ",\"fill\":";
+    json::append_number(b, pod_s > 0 ? std::round(1000.0 * static_cast<double>(c.paid_s - a.paid_s) / pod_s) / 10.0 : 0.0);
+    b += ",\"programmatic\":";
+    json::append_number(b, pod_s > 0 ? std::round(1000.0 * static_cast<double>(c.prog_s - a.prog_s) / pod_s) / 10.0 : 0.0);
+    b += ",\"rpm\":";  // revenue per thousand breaks, USD
+    json::append_number(b, pods > 0 ? std::round(static_cast<double>(c.revenue - a.revenue) / pods * 100.0) / 100.0 : 0.0);
+    b += ",\"responses_per_s\":";
+    json::append_number(b, std::round(static_cast<double>(c.responses - a.responses) / dt * 10) / 10);
+    b += ",\"live_calls_per_s\":";
+    json::append_number(b, std::round(static_cast<double>(c.live_calls - a.live_calls) / dt * 10) / 10);
+    b += ",\"prefetch_hits_per_s\":";
+    json::append_number(b, std::round(static_cast<double>(c.cache_hits - a.cache_hits) / dt * 10) / 10);
+    b += ",\"p99_ms\":";
+    json::append_number(b, std::round(c.p99_ms * 100) / 100);
+    b += ",\"auc\":";
+    json::append_number(b, std::round(c.auc * 1000) / 1000);
+    b += "}";
+  }
+  b += "]}";
 }
 
 }  // namespace bs

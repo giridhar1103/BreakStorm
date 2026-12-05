@@ -27,6 +27,7 @@
 #include "decision/vast.h"
 #include "http/server.h"
 #include "metrics/metrics.h"
+#include "sim/world.h"
 
 namespace bs {
 
@@ -44,6 +45,11 @@ struct ServiceOptions {
   int prefetch_margin_s = 2;      // finish this long before the break
   RenderOptions render;
   std::string web_dir;  // static demo files, loaded once at startup; empty disables
+  // Draw viewer responses from the simulated world after each pod and let the
+  // model learn from them. For demos and experiments; production would get
+  // these from impression and click beacons instead.
+  bool simulate_outcomes = false;
+  uint64_t world_seed = 7;
 };
 
 class Service {
@@ -52,6 +58,8 @@ class Service {
 
   // Must be called once the server is created and before it starts.
   void attach(http::Server* server) { server_ = server; }
+  // Once the server runs: a one-second tick on worker 0 for pacing and the time series.
+  void start_ticker();
   void handle(const http::Request& req, http::Response& resp);
 
   Engine& engine() { return engine_; }
@@ -71,6 +79,12 @@ class Service {
   void handle_admin_config(const http::Request& req, http::Response& resp);
   void write_config(std::string& out) const;
   bool serve_static(std::string_view path, http::Response& resp) const;
+  void handle_explain(const http::Request& req, http::Response& resp);
+  void handle_model(http::Response& resp);
+  void handle_pacing(http::Response& resp);
+  void handle_timeseries(http::Response& resp);
+  void simulate(const PodRequest& req, const Decision& d, uint32_t now);
+  void tick();
   void load_web_dir(const std::string& dir);
 
   void prefetch_call(Cohort cohort, int pods, uint32_t not_before, uint32_t expires);  // runs on worker 0
@@ -78,6 +92,17 @@ class Service {
   void pump_prefetch();                                            // runs on worker 0
 
   std::shared_ptr<const Catalog> catalog_;
+  std::unique_ptr<World> world_;
+  // Per-second snapshots of the counters for live charts (last five minutes).
+  struct Point {
+    uint32_t ts = 0;
+    uint64_t pods = 0, pod_s = 0, paid_s = 0, prog_s = 0, revenue = 0, welfare = 0, responses = 0, learned = 0,
+             live_calls = 0, cache_hits = 0;
+    double p99_ms = 0;
+    double auc = 0.5;
+  };
+  std::mutex series_mu_;
+  std::vector<Point> series_;
   // Files read once at startup. Only names found then can ever be served,
   // so there is no path handling at request time to get wrong.
   std::map<std::string, std::pair<std::string, std::string>, std::less<>> web_;  // name -> (type, body)
@@ -130,6 +155,7 @@ class Service {
   metrics::Counter prefetch_failures_;
   metrics::Histogram handler_ns_;   // parse + decide + render, no upstream wait
   metrics::Histogram pod_total_ns_; // arrival to response, including any bid call
+  metrics::Histogram window_ns_;    // same, reset every second for the time series
   metrics::Histogram live_call_ns_;
 };
 
