@@ -42,11 +42,22 @@ struct Creative {
   uint32_t campaign = 0;  // owning campaign index, or UINT32_MAX for house spots
 };
 
+// How a campaign buys.
+//   Fixed: a negotiated deal (sponsorships, upfronts). Pays its CPM, never auctioned down.
+//   Cpm:   bids a CPM in the auction, pays the VCG price.
+//   Cpc:   bids per click; value is bid x predicted click rate.
+//   Cpa:   target cost per action; value is target x predicted action rate.
+enum class BidType : uint8_t { Fixed, Cpm, Cpc, Cpa };
+
+const char* bid_type_name(BidType t);
+
 struct Campaign {
   std::string id;
   uint32_t advertiser = 0;
   uint16_t category = 0;
-  double cpm = 0.0;            // price per thousand impressions, USD
+  BidType bid_type = BidType::Fixed;
+  double cpm = 0.0;            // Fixed and Cpm: price per thousand impressions, USD
+  double bid = 0.0;            // Cpc: USD per click. Cpa: USD per action. Otherwise equals cpm.
   int64_t budget_micros = 0;   // 0 means uncapped
   int cap_max = 0;             // impressions per household per window, 0 = no cap
   int cap_window_s = 0;
@@ -56,11 +67,20 @@ struct Campaign {
   std::vector<uint32_t> creatives;  // indexes into Catalog::creatives
 
   int64_t price_micros() const { return static_cast<int64_t>(cpm * 1000.0 + 0.5); }
+  bool auctioned() const { return bid_type != BidType::Fixed; }
+  bool performance() const { return bid_type == BidType::Cpc || bid_type == BidType::Cpa; }
+  // Highest value per impression (micro-USD) this campaign can ever reach, given a
+  // cap on the predicted response rate. Used to stop scanning a bucket early.
+  int64_t max_value_micros(double response_cap) const {
+    return performance() ? static_cast<int64_t>(bid * response_cap * 1e6) : price_micros();
+  }
 };
 
 struct Policy {
   int creative_cooldown_s = 1200;  // same creative not shown to a household again within this
   int max_pod_s = 300;
+  int flight_s = 3600;             // pacing horizon: budgets should last this long
+  double response_cap = 0.10;      // predicted response rates are clamped here when valuing bids
 };
 
 class Catalog {

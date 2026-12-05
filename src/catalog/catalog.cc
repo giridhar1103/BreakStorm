@@ -10,6 +10,16 @@
 
 namespace bs {
 
+const char* bid_type_name(BidType t) {
+  switch (t) {
+    case BidType::Fixed: return "fixed";
+    case BidType::Cpm: return "cpm";
+    case BidType::Cpc: return "cpc";
+    case BidType::Cpa: return "cpa";
+  }
+  return "fixed";
+}
+
 uint64_t SegMask::hash() const {
   uint64_t h = 0x9E3779B97F4A7C15ull;
   for (uint64_t x : w) {
@@ -91,6 +101,9 @@ bool Catalog::build(const json::Value& root, std::string* err) {
   const auto& pol = root["policy"];
   policy.creative_cooldown_s = static_cast<int>(pol["creative_cooldown_s"].as_int(policy.creative_cooldown_s));
   policy.max_pod_s = static_cast<int>(pol["max_pod_s"].as_int(policy.max_pod_s));
+  policy.flight_s = static_cast<int>(pol["flight_s"].as_int(policy.flight_s));
+  policy.response_cap = pol["response_cap"].as_number(policy.response_cap);
+  if (policy.flight_s <= 0 || policy.response_cap <= 0 || policy.response_cap > 1) return fail("bad policy values");
 
   std::unordered_map<std::string, uint32_t> adv_index;
   for (const auto& a : root["advertisers"].items()) {
@@ -115,8 +128,20 @@ bool Catalog::build(const json::Value& root, std::string* err) {
     if (adv == adv_index.end()) return fail("campaign " + cmp.id + " has unknown advertiser");
     cmp.advertiser = adv->second;
     cmp.category = advertisers[adv->second].category;
-    cmp.cpm = c["cpm"].as_number(0);
-    if (cmp.cpm <= 0) return fail("campaign " + cmp.id + " needs a positive cpm");
+    std::string_view bt = c["bid_type"].as_string("fixed");
+    if (bt == "fixed") cmp.bid_type = BidType::Fixed;
+    else if (bt == "cpm") cmp.bid_type = BidType::Cpm;
+    else if (bt == "cpc") cmp.bid_type = BidType::Cpc;
+    else if (bt == "cpa") cmp.bid_type = BidType::Cpa;
+    else return fail("campaign " + cmp.id + " has unknown bid_type");
+    if (cmp.performance()) {
+      cmp.bid = c[cmp.bid_type == BidType::Cpc ? "cpc" : "cpa"].as_number(0);
+      if (cmp.bid <= 0) return fail("campaign " + cmp.id + " needs a positive bid");
+    } else {
+      cmp.cpm = c["cpm"].as_number(0);
+      if (cmp.cpm <= 0) return fail("campaign " + cmp.id + " needs a positive cpm");
+      cmp.bid = cmp.cpm;
+    }
     double budget = c["budget"].as_number(0);
     cmp.budget_micros = budget > 0 ? static_cast<int64_t>(budget * 1e6) : 0;
     cmp.cap_max = static_cast<int>(c["freq_cap"]["max"].as_int(0));
