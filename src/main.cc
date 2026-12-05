@@ -18,7 +18,7 @@ void usage() {
                "usage: breakstorm [--catalog PATH] [--host ADDR] [--port N] [--threads N]\n"
                "                  [--freq-capacity N] [--tracking-base URL]\n"
                "                  [--demand HOST:PORT] [--demand-timeout-ms N] [--demand-conns N]\n"
-               "                  [--demand-max-queue N]\n"
+               "                  [--demand-max-queue N] [--web DIR]\n"
                "                  [--no-prefetch]\n");
 }
 
@@ -51,6 +51,7 @@ int main(int argc, char** argv) {
     else if (a == "--demand-timeout-ms") vopts.demand_timeout_ms = std::atoi(v.c_str());
     else if (a == "--demand-conns") vopts.demand_conns = std::atoi(v.c_str());
     else if (a == "--demand-max-queue") vopts.demand_max_queue = std::atoi(v.c_str());
+    else if (a == "--web") vopts.web_dir = v;
     else if (a == "--demand") {
       size_t colon = v.rfind(':');
       if (colon == std::string::npos) {

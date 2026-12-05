@@ -42,6 +42,7 @@ struct ServiceOptions {
   double prefetch_safety = 1.25;  // leftovers just expire; running dry mid-break is what hurts
   int prefetch_margin_s = 2;      // finish this long before the break
   RenderOptions render;
+  std::string web_dir;  // static demo files, loaded once at startup; empty disables
 };
 
 class Service {
@@ -66,12 +67,17 @@ class Service {
   void handle_break(const http::Request& req, http::Response& resp);
   void handle_state(http::Response& resp);
   void handle_metrics(http::Response& resp);
+  bool serve_static(std::string_view path, http::Response& resp) const;
+  void load_web_dir(const std::string& dir);
 
   void prefetch_call(Cohort cohort, int pods, uint32_t not_before, uint32_t expires);  // runs on worker 0
   void remember(const std::shared_ptr<PodRequest>& req);
   void pump_prefetch();                                            // runs on worker 0
 
   std::shared_ptr<const Catalog> catalog_;
+  // Files read once at startup. Only names found then can ever be served,
+  // so there is no path handling at request time to get wrong.
+  std::map<std::string, std::pair<std::string, std::string>, std::less<>> web_;  // name -> (type, body)
   Engine engine_;
   ServiceOptions opts_;
   http::Server* server_ = nullptr;

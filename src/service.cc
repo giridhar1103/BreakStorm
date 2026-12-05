@@ -1,8 +1,14 @@
 #include "service.h"
 
+#include <dirent.h>
+
+#include <cctype>
+
 #include <algorithm>
 #include <cmath>
 #include <ctime>
+#include <fstream>
+#include <sstream>
 
 #include "http/client.h"
 #include "json/json.h"
@@ -34,7 +40,47 @@ std::vector<int> bid_durations(const PodRequest& r) {
 }  // namespace
 
 Service::Service(std::shared_ptr<const Catalog> catalog, EngineOptions eopts, ServiceOptions sopts)
-    : catalog_(catalog), engine_(catalog, eopts), opts_(std::move(sopts)) {}
+    : catalog_(catalog), engine_(catalog, eopts), opts_(std::move(sopts)) {
+  if (!opts_.web_dir.empty()) load_web_dir(opts_.web_dir);
+}
+
+void Service::load_web_dir(const std::string& dir) {
+  DIR* d = ::opendir(dir.c_str());
+  if (!d) return;
+  while (dirent* e = ::readdir(d)) {
+    std::string name = e->d_name;
+    bool safe = !name.empty() && name[0] != '.';
+    for (char c : name) safe = safe && (std::isalnum(static_cast<unsigned char>(c)) || c == '.' || c == '-' || c == '_');
+    if (!safe) continue;
+    std::ifstream f(dir + "/" + name, std::ios::binary);
+    if (!f) continue;
+    std::stringstream ss;
+    ss << f.rdbuf();
+    std::string type = "application/octet-stream";
+    auto ends = [&name](std::string_view ext) {
+      return name.size() >= ext.size() && name.compare(name.size() - ext.size(), ext.size(), ext) == 0;
+    };
+    if (ends(".html")) type = "text/html; charset=utf-8";
+    else if (ends(".js")) type = "text/javascript; charset=utf-8";
+    else if (ends(".css")) type = "text/css; charset=utf-8";
+    else if (ends(".json")) type = "application/json";
+    else if (ends(".svg")) type = "image/svg+xml";
+    else continue;  // nothing else belongs in the demo directory
+    web_[name] = {type, ss.str()};
+  }
+  ::closedir(d);
+}
+
+bool Service::serve_static(std::string_view path, http::Response& resp) const {
+  std::string_view name = path == "/" ? std::string_view("index.html") : path.substr(1);
+  if (name.substr(0, 4) == "web/") name.remove_prefix(4);
+  auto it = web_.find(name);
+  if (it == web_.end()) return false;
+  resp.content_type = it->second.first;
+  resp.body = it->second.second;
+  resp.headers.emplace_back("Cache-Control", "public, max-age=300");
+  return true;
+}
 
 void Service::handle(const http::Request& req, http::Response& resp) {
   const std::string_view p = req.path;
@@ -69,6 +115,7 @@ void Service::handle(const http::Request& req, http::Response& resp) {
     b += "]}";
     return;
   }
+  if (req.method == "GET" && serve_static(p, resp)) return;
   error_body(resp, 404, "not found");
 }
 
@@ -99,10 +146,20 @@ void Service::handle_pod(const http::Request& req, http::Response& resp) {
   const Cohort cohort = cohort_of(*pr);
   mix_.observe(cohort, needed);
 
-  auto render = [this, want_json](const PodRequest& r, const Decision& dec, http::Response& out) {
+  const bool with_vast = want_json && req.query_param("vast") == "1";
+  auto render = [this, want_json, with_vast](const PodRequest& r, const Decision& dec, http::Response& out) {
     if (want_json) {
       out.content_type = "application/json";
       render_json(*catalog_, r, dec, out.body);
+      if (with_vast) {
+        // Same decision as XML, for tools that show both side by side.
+        std::string xml;
+        render_vast(*catalog_, r, dec, opts_.render, xml);
+        out.body.pop_back();  // closing brace
+        out.body += ",\"vast\":";
+        json::append_quoted(out.body, xml);
+        out.body += "}";
+      }
     } else {
       out.content_type = "application/xml";
       render_vast(*catalog_, r, dec, opts_.render, out.body);
