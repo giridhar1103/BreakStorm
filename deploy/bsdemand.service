@@ -1,0 +1,25 @@
+[Unit]
+Description=BreakStorm mock demand partner
+After=network.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+ExecStart=/opt/breakstorm/bin/bsdemand --port 8055 --workers 24
+Restart=on-failure
+RestartSec=3
+MemoryMax=100M
+CPUQuota=50%
+TasksMax=8
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictAddressFamilies=AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target
