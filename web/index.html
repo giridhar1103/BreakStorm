@@ -1,0 +1,282 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BreakStorm: live-break ad decisioning</title>
+<style>
+  :root {
+    --paper: hsl(42, 30%, 95.5%);
+    --card: hsl(42, 30%, 98.5%);
+    --ink: hsl(222, 39%, 7%);
+    --muted: hsl(222, 12%, 42%);
+    --line: hsl(42, 14%, 84%);
+    --accent: hsl(230, 58%, 54%);
+    --direct: hsl(230, 58%, 54%);
+    --prog: hsl(160, 52%, 38%);
+    --house: hsl(38, 70%, 58%);
+    --slate: hsl(0, 0%, 62%);
+    --warn: hsl(4, 70%, 52%);
+    --mono: ui-monospace, "JetBrains Mono", SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--paper); color: var(--ink);
+         font: 16px/1.55 Inter, system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 1060px; margin: 0 auto; padding: 48px 24px 80px; }
+  h1 { font-size: 40px; line-height: 1.1; margin: 0 0 12px; letter-spacing: -0.02em; }
+  h2 { font-size: 24px; margin: 0 0 8px; letter-spacing: -0.01em; }
+  p.lead { font-size: 18px; color: var(--muted); max-width: 720px; margin: 0; }
+  section { margin-top: 48px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 20px; padding: 24px; }
+  .muted { color: var(--muted); }
+  .mono { font-family: var(--mono); }
+  .row { display: flex; gap: 16px; flex-wrap: wrap; align-items: flex-end; }
+  label { display: block; font-size: 13px; color: var(--muted); margin-bottom: 6px; }
+  input, select { font: inherit; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px;
+                  background: white; color: var(--ink); }
+  button { font: inherit; padding: 9px 16px; border-radius: 999px; border: 1px solid var(--ink);
+           background: var(--ink); color: var(--paper); cursor: pointer; }
+  button.ghost { background: transparent; color: var(--ink); }
+  button:disabled { opacity: 0.5; cursor: default; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .chip { font-size: 13px; padding: 4px 10px; border: 1px solid var(--line); border-radius: 999px;
+          background: white; cursor: pointer; user-select: none; }
+  .chip.on { background: var(--accent); border-color: var(--accent); color: white; }
+  .bar { display: flex; height: 44px; border-radius: 12px; overflow: hidden; margin: 18px 0 8px;
+         border: 1px solid var(--line); background: white; }
+  .bar div { display: flex; align-items: center; justify-content: center; color: white; font-size: 12px;
+             white-space: nowrap; overflow: hidden; border-right: 2px solid var(--card); }
+  .legend { display: flex; gap: 16px; font-size: 13px; color: var(--muted); flex-wrap: wrap; }
+  .legend span::before { content: ""; display: inline-block; width: 10px; height: 10px; border-radius: 3px;
+                         margin-right: 6px; background: var(--c); }
+  table { border-collapse: collapse; width: 100%; font-size: 14px; }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); }
+  th { font-weight: 600; color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: 0.04em; }
+  td.num, th.num { text-align: right; font-family: var(--mono); }
+  .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
+  .stat { background: white; border: 1px solid var(--line); border-radius: 14px; padding: 12px 14px; }
+  .stat b { display: block; font-family: var(--mono); font-size: 22px; font-weight: 600; }
+  .stat small { color: var(--muted); font-size: 12px; }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+  @media (max-width: 760px) { .grid2 { grid-template-columns: 1fr; } h1 { font-size: 32px; } }
+  svg text { font-family: var(--mono); font-size: 10px; fill: var(--muted); }
+  pre { background: white; border: 1px solid var(--line); border-radius: 12px; padding: 14px; overflow: auto;
+        max-height: 360px; font-size: 12px; }
+  .scroll { overflow-x: auto; }
+  @media (max-width: 560px) { .hide-sm { display: none; } .bar div { font-size: 0; } }
+  .note { font-size: 13px; color: var(--muted); margin-top: 10px; }
+  a { color: var(--accent); }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>BreakStorm</h1>
+    <p class="lead">An ad decisioning server for live streaming, written in C++. It builds each commercial
+      break exactly, keeps competing brands apart, and buys programmatic demand before the break starts
+      so that a sudden rush of viewers does not end in slates.</p>
+  </header>
+
+  <section>
+    <h2>Request an ad break</h2>
+    <p class="muted">This calls the running server. Send a break, then send the same viewer's next one a couple
+      of times: event sponsors are capped at once an hour per household, so their time passes to other
+      deals and then to programmatic bids.</p>
+    <div class="card">
+      <div class="row">
+        <div><label for="hh">Household</label><input id="hh" size="12" class="mono"></div>
+        <div><label for="metro">Market</label><select id="metro"></select></div>
+        <div><label for="pod">Break length</label>
+          <select id="pod"><option>60</option><option>90</option><option selected>120</option><option>180</option></select></div>
+        <div><label for="live">Content</label>
+          <select id="live"><option value="evt-nfl-sun-late">Live game</option><option value="">Other programming</option></select></div>
+      </div>
+      <div style="margin-top:14px"><label>Audience segments</label><div class="chips" id="segs"></div></div>
+      <div class="row" style="margin-top:18px">
+        <button id="go">Decide break</button>
+        <button class="ghost" id="again">Same viewer, next break</button>
+        <button class="ghost" id="fresh">New viewer</button>
+      </div>
+      <div id="out" style="margin-top:8px"></div>
+    </div>
+  </section>
+
+  <section>
+    <h2>When everyone hits the break at once</h2>
+    <p class="muted">Steady live traffic at 400 breaks per second, then 2,500 per second for eight seconds.
+      The simulated bidder handles about 620 calls per second. Left: bid live when each request arrives.
+      Right: the server got the live viewer count and a 12 second warning, forecast what the break would
+      need, and bought it in bulk ahead of time. Answers slower than 500 ms count as slates.</p>
+    <div class="card">
+      <div class="scroll"><table id="summary"></table></div>
+      <p class="note" id="runs"></p>
+      <div class="grid2" style="margin-top:18px">
+        <div><b>Paid share of break time, per second</b><svg id="fill" viewBox="0 0 480 220" width="100%"></svg></div>
+        <div><b>p99 response time (ms), per second</b><svg id="lat" viewBox="0 0 480 220" width="100%"></svg></div>
+      </div>
+      <div class="legend" style="margin-top:6px">
+        <span style="--c:var(--slate)">Live calls only</span><span style="--c:var(--prog)">Prefetch</span>
+        <span style="--c:hsl(230,58%,54%,0.15)">Break</span>
+      </div>
+      <p class="note">Recorded on a shared 4 core VM; tail latency moves between runs. Data is synthetic.</p>
+    </div>
+  </section>
+
+  <section>
+    <h2>This server right now</h2>
+    <div class="stats" id="state"></div>
+  </section>
+</main>
+
+<script>
+const METROS = [["501","New York"],["803","Los Angeles"],["602","Chicago"],["504","Philadelphia"],
+  ["623","Dallas"],["807","San Francisco"],["511","Washington"],["618","Houston"],["506","Boston"],["524","Atlanta"]];
+const PICK_SEGMENTS = ["sports_fan","nfl_fan","auto_intender","age_25_54","hhi_100k_plus","gamer",
+  "streaming_heavy","parents_young_kids","frequent_traveler","spanish_language","pet_owner","foodie"];
+const COLORS = {direct: "var(--direct)", programmatic: "var(--prog)", house: "var(--house)", slate: "var(--slate)"};
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+let breakNo = 1;
+
+function newViewer() { $("hh").value = "hh-" + Math.floor(Math.random() * 900000 + 100000); breakNo = 1; }
+
+async function init() {
+  METROS.forEach(([code, name]) => $("metro").insertAdjacentHTML("beforeend", `<option value="${code}">${name}</option>`));
+  let known = PICK_SEGMENTS;
+  try {
+    const cat = await (await fetch("v1/catalog")).json();
+    known = PICK_SEGMENTS.filter((s) => cat.segments.includes(s));
+  } catch (e) {}
+  known.forEach((s, i) => $("segs").insertAdjacentHTML("beforeend",
+    `<span class="chip${s === "gamer" ? " on" : ""}" data-s="${s}">${s.replace(/_/g, " ")}</span>`));
+  $("segs").addEventListener("click", (e) => { if (e.target.dataset.s) e.target.classList.toggle("on"); });
+  newViewer();
+  $("go").onclick = () => decide();
+  $("again").onclick = () => { breakNo++; decide(); };
+  $("fresh").onclick = () => { newViewer(); decide(); };
+  loadStorm();
+  pollState();
+  setInterval(pollState, 2000);
+}
+
+function requestBody() {
+  const segs = [...document.querySelectorAll(".chip.on")].map((c) => ({id: c.dataset.s}));
+  const req = {
+    id: "demo-" + Date.now(),
+    imp: [{id: "1", video: {podid: "brk-" + breakNo, poddur: +$("pod").value, maxseq: 6,
+                             rqddurs: [15, 30], mincpmpersec: 0.3}}],
+    user: {id: $("hh").value, data: [{segment: segs}]},
+    device: {geo: {metro: $("metro").value}},
+    app: {content: {id: $("live").value, livestream: $("live").value ? 1 : 0}},
+  };
+  return JSON.stringify(req);
+}
+
+async function decide() {
+  const body = requestBody();
+  ["go", "again", "fresh"].forEach((b) => $(b).disabled = true);
+  const t0 = performance.now();
+  let d;
+  try {
+    d = await (await fetch("v1/pod?format=json&vast=1", {method: "POST", body})).json();
+    if (d.error) throw new Error(d.error);
+  } catch (e) {
+    $("out").innerHTML = `<p class="muted">Request failed: ${esc(e.message)}</p>`;
+    ["go", "again", "fresh"].forEach((b) => $(b).disabled = false);
+    return;
+  }
+  const rtt = performance.now() - t0;
+  ["go", "again", "fresh"].forEach((b) => $(b).disabled = false);
+  renderPod(d, rtt);
+}
+
+function renderPod(d, rtt) {
+  const parts = d.slots.map((s) => ({...s, kind: s.source}));
+  if (d.slate_s > 0) parts.push({kind: "slate", duration: d.slate_s});
+  const bar = parts.map((p) => {
+    const w = 100 * p.duration / d.pod_s;
+    const text = p.kind === "slate" ? "slate" : p.kind === "house" ? "promo" : (p.category || "").replace(/_/g, " ");
+    return `<div style="width:${w}%;background:${COLORS[p.kind]}" title="${esc(p.advertiser || p.kind)}">${esc(text)} ${p.duration}s</div>`;
+  }).join("");
+  const rows = d.slots.map((s) => `<tr><td class="num">${s.seq}</td><td>${esc(s.source)}</td>
+      <td>${esc(s.advertiser || "House promo")}</td><td class="hide-sm">${esc((s.category || "").replace(/_/g, " "))}</td>
+      <td class="num">${s.duration}s</td><td class="num">${s.cpm != null ? "$" + s.cpm.toFixed(2) : ""}</td></tr>`).join("");
+  $("out").innerHTML = `
+    <div class="bar">${bar}</div>
+    <div class="legend"><span style="--c:var(--direct)">Direct sold</span><span style="--c:var(--prog)">Programmatic</span>
+      <span style="--c:var(--house)">House promo</span><span style="--c:var(--slate)">Slate</span></div>
+    <div class="stats" style="margin-top:16px">
+      <div class="stat"><small>Engine time</small><b>${d.decide_us} µs</b></div>
+      <div class="stat"><small>Round trip from your browser</small><b>${rtt.toFixed(0)} ms</b></div>
+      <div class="stat"><small>Paid / break</small><b>${d.paid_s} / ${d.pod_s}s</b></div>
+      <div class="stat"><small>Spots checked</small><b>${d.scanned}</b></div>
+      <div class="stat"><small>CPM total</small><b>$${d.cpm_total.toFixed(2)}</b></div>
+    </div>
+    <div class="scroll"><table style="margin-top:16px"><tr><th class="num">#</th><th>Source</th><th>Advertiser</th>
+      <th class="hide-sm">Category</th><th class="num">Length</th><th class="num">CPM</th></tr>${rows}</table></div>
+    <p class="note">Break ${breakNo} for ${esc($("hh").value)}. No two spots share a category; event sponsors cap
+      at one exposure per household per hour, so the next break for the same viewer goes to other buyers.
+      Programmatic spots come from a live bid call or, during a forecast break, from bids bought ahead.</p>
+    <details style="margin-top:10px"><summary class="muted">VAST 4.2 for this break</summary><pre id="vast"></pre></details>`;
+  $("vast").textContent = d.vast || "";
+}
+
+function chart(svg, a, b, key, win, announce, yMax, fmt) {
+  const W = 480, H = 220, L = 40, R = 10, T = 10, B = 26;
+  const xs = a.map((p) => p.t), x0 = Math.min(...xs), x1 = Math.max(...xs);
+  const X = (t) => L + (W - L - R) * (t - x0) / (x1 - x0);
+  const Y = (v) => T + (H - T - B) * (1 - Math.min(v, yMax) / yMax);
+  let g = `<rect x="${X(win[0])}" y="${T}" width="${X(win[1] + 1) - X(win[0])}" height="${H - T - B}" fill="hsl(230,58%,54%,0.10)"/>`;
+  g += `<line x1="${X(announce)}" x2="${X(announce)}" y1="${T}" y2="${H - B}" stroke="var(--accent)" stroke-dasharray="3 3"/>`;
+  g += `<text x="${X(announce) + 4}" y="${T + 10}">warning</text>`;
+  for (let i = 0; i <= 4; i++) {
+    const v = yMax * i / 4;
+    g += `<line x1="${L}" x2="${W - R}" y1="${Y(v)}" y2="${Y(v)}" stroke="var(--line)"/>`;
+    g += `<text x="${L - 6}" y="${Y(v) + 3}" text-anchor="end">${fmt(v)}</text>`;
+  }
+  for (let t = Math.ceil(x0 / 5) * 5; t <= x1; t += 5) g += `<text x="${X(t)}" y="${H - 8}" text-anchor="middle">${t}s</text>`;
+  const path = (pts, color) => `<polyline fill="none" stroke="${color}" stroke-width="2"
+      points="${pts.map((p) => `${X(p.t).toFixed(1)},${Y(p[key]).toFixed(1)}`).join(" ")}"/>`;
+  svg.innerHTML = g + path(a, "var(--slate)") + path(b, "var(--prog)");
+}
+
+async function loadStorm() {
+  let s;
+  try { s = await (await fetch("storm.json")).json(); } catch (e) { return; }
+  const m = s.median, f = (v, d = 1) => Number(v).toLocaleString(undefined, {maximumFractionDigits: d});
+  const rows = [
+    ["Paid share of break time", f(m.live_only.paid_fill_pct) + "%", f(m.prefetch.paid_fill_pct) + "%"],
+    ["Revenue per 1,000 breaks", "$" + f(m.live_only.revenue_per_1k_pods, 2), "$" + f(m.prefetch.revenue_per_1k_pods, 2)],
+    ["Breaks answered too late", f(m.live_only.late_pods, 0), f(m.prefetch.late_pods, 0)],
+    ["Live bid calls (timed out)", `${f(m.live_only.live_calls, 0)} (${f(m.live_only.live_timeouts, 0)})`,
+      `${f(m.prefetch.live_calls, 0)} (${f(m.prefetch.live_timeouts, 0)})`],
+    ["Breaks served from prefetch", f(m.live_only.cache_hits, 0), f(m.prefetch.cache_hits, 0)],
+  ];
+  $("summary").innerHTML = `<tr><th>During the break, median of ${s.n_runs} runs</th><th class="num">Live calls only</th>
+    <th class="num">Prefetch</th></tr>` + rows.map((r) => `<tr><td>${r[0]}</td><td class="num">${r[1]}</td><td class="num">${r[2]}</td></tr>`).join("");
+  const pr = s.runs.prefetch.paid_fill_pct.map((v) => f(v) + "%").join(", ");
+  const lr = s.runs.live_only.paid_fill_pct.map((v) => f(v) + "%").join(", ");
+  $("runs").textContent = `Paid share per run: live calls only ${lr}; prefetch ${pr}. Charts below show one run.`;
+  chart($("fill"), s.live_only, s.prefetch, "paid_pct", s.storm_window, s.announce_at, 100, (v) => v + "%");
+  chart($("lat"), s.live_only, s.prefetch, "p99_ms", s.storm_window, s.announce_at, 1000, (v) => v);
+}
+
+async function pollState() {
+  let s;
+  try { s = await (await fetch("v1/state")).json(); } catch (e) { return; }
+  const pct = (a, b) => b ? (100 * a / b).toFixed(1) + "%" : "n/a";
+  const items = [
+    ["Breaks decided", s.pods.toLocaleString()],
+    ["Paid share", pct(s.paid_seconds, s.pod_seconds)],
+    ["Programmatic share", pct(s.programmatic_seconds, s.pod_seconds)],
+    ["Live bid calls", s.live_calls.toLocaleString()],
+    ["Served from prefetch", s.cache_hits.toLocaleString()],
+    ["p50 / p99", `${s.p50_ms.toFixed(1)} / ${s.p99_ms.toFixed(0)} ms`],
+  ];
+  $("state").innerHTML = items.map(([k, v]) => `<div class="stat"><small>${k}</small><b>${v}</b></div>`).join("");
+}
+
+init();
+</script>
+</body>
+</html>
