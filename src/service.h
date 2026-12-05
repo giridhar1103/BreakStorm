@@ -50,6 +50,8 @@ struct ServiceOptions {
   // these from impression and click beacons instead.
   bool simulate_outcomes = false;
   uint64_t world_seed = 7;
+  // Where the model checkpoint lives. Loaded at start, saved every minute.
+  std::string state_dir;
 };
 
 class Service {
@@ -82,6 +84,7 @@ class Service {
   void handle_explain(const http::Request& req, http::Response& resp);
   void handle_model(http::Response& resp);
   void handle_pacing(http::Response& resp);
+  void handle_campaigns(http::Response& resp);
   void handle_timeseries(http::Response& resp);
   void simulate(const PodRequest& req, const Decision& d, uint32_t now);
   void tick();

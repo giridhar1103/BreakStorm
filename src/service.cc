@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <ctime>
 #include <fstream>
 #include <map>
@@ -53,6 +54,13 @@ Service::Service(std::shared_ptr<const Catalog> catalog, EngineOptions eopts, Se
       max_queue_(opts_.demand_max_queue >= 0 ? opts_.demand_max_queue : opts_.demand_conns) {
   if (!opts_.web_dir.empty()) load_web_dir(opts_.web_dir);
   if (opts_.simulate_outcomes) world_ = std::make_unique<World>(*catalog_, opts_.world_seed);
+  if (!opts_.state_dir.empty()) {
+    const std::string path = opts_.state_dir + "/model.bin";
+    if (engine_.model().load(path)) {
+      std::fprintf(stderr, "model: warm start from %s (%llu updates)\n", path.c_str(),
+                   static_cast<unsigned long long>(engine_.model().health().updates));
+    }
+  }
 }
 
 void Service::simulate(const PodRequest& req, const Decision& d, uint32_t now) {
@@ -85,6 +93,10 @@ void Service::start_ticker() {
 void Service::tick() {
   const uint32_t now = static_cast<uint32_t>(std::time(nullptr));
   engine_.tick(now);
+  if (!opts_.state_dir.empty() && now % 60 == 0) {
+    // Runs on worker 0; writing 8 MB takes a few milliseconds.
+    if (!engine_.model().save(opts_.state_dir + "/model.bin")) std::fprintf(stderr, "model: checkpoint failed\n");
+  }
   const auto& st = engine_.stats();
   Point pt;
   pt.ts = now;
@@ -132,6 +144,9 @@ void Service::load_web_dir(const std::string& dir) {
     else if (ends(".css")) type = "text/css; charset=utf-8";
     else if (ends(".json")) type = "application/json";
     else if (ends(".svg")) type = "image/svg+xml";
+    else if (ends(".png")) type = "image/png";
+    else if (ends(".webp")) type = "image/webp";
+    else if (ends(".woff2")) type = "font/woff2";
     else continue;  // nothing else belongs in the demo directory
     web_[name] = {type, ss.str()};
   }
@@ -159,6 +174,7 @@ void Service::handle(const http::Request& req, http::Response& resp) {
   if (p == "/v1/explain") return handle_explain(req, resp);
   if (p == "/v1/model") return handle_model(resp);
   if (p == "/v1/pacing") return handle_pacing(resp);
+  if (p == "/v1/campaigns") return handle_campaigns(resp);
   if (p == "/v1/timeseries") return handle_timeseries(resp);
   if (p == "/metrics") return handle_metrics(resp);
   if (p == "/healthz") {
@@ -689,6 +705,29 @@ void Service::handle_explain(const http::Request& req, http::Response& resp) {
     if (r.beaten_by != UINT32_MAX) {
       b += ",\"beaten_by\":";
       json::append_quoted(b, cat.campaigns[r.beaten_by].id);
+      b += ",\"beaten_by_advertiser\":";
+      json::append_quoted(b, cat.advertisers[cat.campaigns[r.beaten_by].advertiser].name);
+      cpm_field(b, "beat_value_cpm", r.beat_value_micros);
+    }
+    if (!c.segments.empty()) {
+      b += ",\"targets\":[";
+      bool f = true;
+      for (size_t k = 0; k < cat.segment_names.size(); ++k) {
+        if (!c.segments.test(static_cast<int>(k))) continue;
+        if (!f) b += ",";
+        f = false;
+        json::append_quoted(b, cat.segment_names[k]);
+      }
+      b += "]";
+    }
+    if (!c.metros.empty()) {
+      b += ",\"markets\":[";
+      for (size_t k = 0; k < c.metros.size(); ++k) b += (k ? "," : "") + std::to_string(c.metros[k]);
+      b += "]";
+    }
+    if (!c.event_id.empty()) {
+      b += ",\"event\":";
+      json::append_quoted(b, c.event_id);
     }
     if (r.slot) b += ",\"slot\":" + std::to_string(r.slot);
     b += "}";
@@ -707,7 +746,8 @@ void Service::handle_model(http::Response& resp) {
   json::append_number(b, h.mean_pred);
   b += ",\"mean_label\":";
   json::append_number(b, h.mean_label);
-  b += ",\"nonzero_weights\":" + std::to_string(h.nonzero) + ",\"simulated_outcomes\":";
+  b += ",\"nonzero_weights\":" + std::to_string(h.nonzero) + ",\"window\":" + std::to_string(h.window) +
+       ",\"simulated_outcomes\":";
   b += world_ ? "true" : "false";
   b += ",\"calibration\":[";
   for (size_t i = 0; i < h.calibration.size(); ++i) {
@@ -787,6 +827,54 @@ void Service::handle_timeseries(http::Response& resp) {
     json::append_number(b, std::round(c.p99_ms * 100) / 100);
     b += ",\"auc\":";
     json::append_number(b, std::round(c.auc * 1000) / 1000);
+    b += "}";
+  }
+  b += "]}";
+}
+
+void Service::handle_campaigns(http::Response& resp) {
+  // Every campaign with its delivery this flight: what an advertiser would look at.
+  const uint32_t now = unix_now();
+  const Catalog& cat = *catalog_;
+  const uint32_t start = engine_.flight_start();
+  const double frac = start ? std::clamp(static_cast<double>(now - start) / cat.policy.flight_s, 0.0, 1.0) : 0.0;
+  std::string& b = resp.body;
+  b = "{\"flight_s\":" + std::to_string(cat.policy.flight_s) + ",\"flight_frac\":";
+  json::append_number(b, std::round(frac * 1000) / 1000);
+  b += ",\"campaigns\":[";
+  for (size_t i = 0; i < cat.campaigns.size(); ++i) {
+    const Campaign& c = cat.campaigns[i];
+    const CampaignStats st = engine_.campaign_stats(static_cast<uint32_t>(i));
+    if (i) b += ",";
+    b += "{\"id\":";
+    json::append_quoted(b, c.id);
+    b += ",\"advertiser\":";
+    json::append_quoted(b, cat.advertisers[c.advertiser].name);
+    b += ",\"category\":";
+    json::append_quoted(b, cat.categories[c.category]);
+    b += ",\"bid_type\":";
+    json::append_quoted(b, bid_type_name(c.bid_type));
+    b += ",\"bid\":";
+    json::append_number(b, c.bid);
+    b += ",\"budget\":";
+    json::append_number(b, static_cast<double>(c.budget_micros) / 1e6);
+    b += ",\"spent\":";
+    json::append_number(b, std::round(static_cast<double>(st.spent_micros) / 1e4) / 100.0);
+    b += ",\"impressions\":" + std::to_string(st.impressions) + ",\"responses\":" + std::to_string(st.responses) + ",\"pace\":";
+    json::append_number(b, std::round(st.pace * 1000) / 1000);
+    b += ",\"cap\":" + std::to_string(c.cap_max) + ",\"cap_window_s\":" + std::to_string(c.cap_window_s);
+    b += ",\"targets\":[";
+    bool f = true;
+    for (size_t k = 0; k < cat.segment_names.size(); ++k) {
+      if (!c.segments.test(static_cast<int>(k))) continue;
+      if (!f) b += ",";
+      f = false;
+      json::append_quoted(b, cat.segment_names[k]);
+    }
+    b += "],\"markets\":[";
+    for (size_t k = 0; k < c.metros.size(); ++k) b += (k ? "," : "") + std::to_string(c.metros[k]);
+    b += "],\"event\":";
+    json::append_quoted(b, c.event_id);
     b += "}";
   }
   b += "]}";
