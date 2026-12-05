@@ -17,7 +17,7 @@ jobs:
             flags: -DCMAKE_BUILD_TYPE=Debug -DBS_SANITIZE=ON
     name: ${{ matrix.name }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: install ninja
         run: sudo apt-get update && sudo apt-get install -y ninja-build
       - name: configure
