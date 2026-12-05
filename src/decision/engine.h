@@ -39,7 +39,8 @@ struct Decision {
   int house_s = 0;
   int slate_s = 0;
   int64_t revenue_micros = 0;
-  int eligible = 0;  // candidates that survived filtering
+  int eligible = 0;  // best spot per (category, duration) handed to the solver
+  int scanned = 0;   // spots looked at to find them
   uint64_t decide_ns = 0;
 };
 
@@ -81,7 +82,39 @@ class Engine {
  private:
   bool reserve_budget(uint32_t campaign, int64_t price);
 
+  // Compact copy of the fields the eligibility scan reads, laid out so the
+  // whole catalog's hot data stays in cache (64 bytes per campaign).
+  enum : uint8_t { kHasSegments = 1, kHasMetros = 2, kHasEvent = 4 };
+  struct alignas(64) HotCampaign {
+    SegMask segments;
+    int64_t price_micros = 0;
+    int64_t budget_micros = 0;
+    uint32_t first_creative = 0;
+    uint16_t category = 0;
+    uint8_t n_creatives = 0;
+    uint8_t cap_max = 0;
+    uint8_t flags = 0;
+  };
+  struct HotCreative {
+    uint16_t duration_s = 0;
+    uint16_t dur_slot = 0;  // dense index of this duration, for the reduction table
+  };
+
+  // Spots bucketed by (category, duration) and sorted by price, best first.
+  // The first eligible spot in a bucket is the only one from that bucket an
+  // optimal pod can use, so the scan stops there.
+  struct BucketItem {
+    uint32_t creative = 0;
+    uint32_t campaign = 0;
+  };
+
   std::shared_ptr<const Catalog> catalog_;
+  std::vector<HotCampaign> hot_;
+  std::vector<HotCreative> hot_creatives_;
+  int n_dur_slots_ = 0;
+  std::vector<int> slot_duration_;       // duration slot -> seconds
+  std::vector<uint32_t> bucket_start_;   // (category * n_dur_slots + slot) -> offset
+  std::vector<BucketItem> bucket_items_;
   FreqStore freq_;
   std::unique_ptr<std::atomic<int64_t>[]> spent_;
   HouseFiller house_;

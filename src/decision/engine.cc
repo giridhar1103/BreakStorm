@@ -43,7 +43,56 @@ Engine::Engine(std::shared_ptr<const Catalog> catalog, EngineOptions opts)
       freq_(opts.freq_capacity, longest_window(*catalog_)),
       spent_(new std::atomic<int64_t>[catalog_->campaigns.size()]),
       house_(house_durations(*catalog_), catalog_->policy.max_pod_s) {
-  for (size_t i = 0; i < catalog_->campaigns.size(); ++i) spent_[i].store(0, std::memory_order_relaxed);
+  const Catalog& cat = *catalog_;
+  for (size_t i = 0; i < cat.campaigns.size(); ++i) spent_[i].store(0, std::memory_order_relaxed);
+
+  std::vector<int> slot_of(static_cast<size_t>(std::max(1, cat.policy.max_pod_s)) + 1, -1);
+  hot_creatives_.resize(cat.creatives.size());
+  for (size_t i = 0; i < cat.creatives.size(); ++i) {
+    int d = std::min(cat.creatives[i].duration_s, cat.policy.max_pod_s);
+    if (slot_of[static_cast<size_t>(d)] < 0) slot_of[static_cast<size_t>(d)] = n_dur_slots_++;
+    hot_creatives_[i].duration_s = static_cast<uint16_t>(cat.creatives[i].duration_s);
+    hot_creatives_[i].dur_slot = static_cast<uint16_t>(slot_of[static_cast<size_t>(d)]);
+  }
+
+  hot_.resize(cat.campaigns.size());
+  for (size_t i = 0; i < cat.campaigns.size(); ++i) {
+    const Campaign& c = cat.campaigns[i];
+    HotCampaign& h = hot_[i];
+    h.segments = c.segments;
+    h.price_micros = c.price_micros();
+    h.budget_micros = c.budget_micros;
+    h.first_creative = c.creatives.front();  // a campaign's creatives are contiguous
+    h.n_creatives = static_cast<uint8_t>(std::min<size_t>(c.creatives.size(), 255));
+    h.category = c.category;
+    h.cap_max = static_cast<uint8_t>(std::clamp(c.cap_max, 0, 255));
+    h.flags = static_cast<uint8_t>((c.segments.empty() ? 0 : kHasSegments) | (c.metros.empty() ? 0 : kHasMetros) |
+                                   (c.event_id.empty() ? 0 : kHasEvent));
+  }
+
+  slot_duration_.assign(static_cast<size_t>(n_dur_slots_), 0);
+  for (size_t d = 0; d < slot_of.size(); ++d) {
+    if (slot_of[d] >= 0) slot_duration_[static_cast<size_t>(slot_of[d])] = static_cast<int>(d);
+  }
+  const size_t n_buckets = cat.categories.size() * static_cast<size_t>(n_dur_slots_);
+  std::vector<std::vector<BucketItem>> buckets(n_buckets);
+  for (size_t cr = 0; cr < cat.creatives.size(); ++cr) {
+    uint32_t ci = cat.creatives[cr].campaign;
+    size_t key = static_cast<size_t>(hot_[ci].category) * static_cast<size_t>(n_dur_slots_) + hot_creatives_[cr].dur_slot;
+    buckets[key].push_back(BucketItem{static_cast<uint32_t>(cr), ci});
+  }
+  bucket_start_.assign(n_buckets + 1, 0);
+  for (size_t b = 0; b < n_buckets; ++b) {
+    std::sort(buckets[b].begin(), buckets[b].end(), [&](const BucketItem& x, const BucketItem& y) {
+      if (hot_[x.campaign].price_micros != hot_[y.campaign].price_micros) {
+        return hot_[x.campaign].price_micros > hot_[y.campaign].price_micros;
+      }
+      return x.creative < y.creative;
+    });
+    bucket_start_[b] = static_cast<uint32_t>(bucket_items_.size());
+    bucket_items_.insert(bucket_items_.end(), buckets[b].begin(), buckets[b].end());
+  }
+  bucket_start_[n_buckets] = static_cast<uint32_t>(bucket_items_.size());
 }
 
 bool Engine::reserve_budget(uint32_t campaign, int64_t price) {
@@ -87,36 +136,50 @@ Decision Engine::decide(const PodRequest& req, uint32_t now) {
     }
   }
 
-  // 2. Eligibility.
+  // 2. Eligibility. Buckets are (category, duration) sorted by price, so the
+  // first eligible spot in a bucket is that bucket's best and we stop there.
+  // Prices only fall further down a bucket, so the floor check can stop the
+  // bucket too. The answer is identical to scanning every spot.
   s.cands.clear();
   uint64_t skip_budget = 0, skip_cap = 0, skip_cool = 0;
-  for (uint32_t ci = 0; ci < cat.campaigns.size(); ++ci) {
-    const Campaign& c = cat.campaigns[ci];
-    if (!c.event_id.empty() && c.event_id != req.event_id) continue;
-    if (!c.segments.empty() && !c.segments.intersects(req.segments)) continue;
-    if (!c.metros.empty() && !std::binary_search(c.metros.begin(), c.metros.end(), req.metro)) continue;
-    const int64_t price = c.price_micros();
-    if (c.budget_micros > 0 && spent_[ci].load(std::memory_order_relaxed) + price > c.budget_micros) {
-      ++skip_budget;
-      continue;
-    }
-    if (c.cap_max > 0 && s.cap_count[ci] >= c.cap_max) {
-      ++skip_cap;
-      continue;
-    }
-    for (uint32_t cr : c.creatives) {
-      const Creative& creative = cat.creatives[cr];
-      if (creative.duration_s > req.pod_dur_s) continue;
-      if (!req.rqddurs.empty() &&
-          !std::binary_search(req.rqddurs.begin(), req.rqddurs.end(), creative.duration_s)) {
-        continue;
+  int scanned = 0;
+  const double floor_micros_per_s = req.min_cpm_per_sec * 1000.0;
+  const size_t n_cats = cat.categories.size();
+  for (int slot = 0; slot < n_dur_slots_; ++slot) {
+    const int dur = slot_duration_[static_cast<size_t>(slot)];
+    if (dur > req.pod_dur_s) continue;
+    if (!req.rqddurs.empty() && !std::binary_search(req.rqddurs.begin(), req.rqddurs.end(), dur)) continue;
+    const double floor_micros = floor_micros_per_s * dur;
+    for (size_t catg = 0; catg < n_cats; ++catg) {
+      const size_t key = catg * static_cast<size_t>(n_dur_slots_) + static_cast<size_t>(slot);
+      const uint32_t end = bucket_start_[key + 1];
+      for (uint32_t i = bucket_start_[key]; i < end; ++i) {
+        const BucketItem& it = bucket_items_[i];
+        const HotCampaign& h = hot_[it.campaign];
+        ++scanned;
+        if (static_cast<double>(h.price_micros) < floor_micros) break;
+        if (h.flags) {
+          if ((h.flags & kHasSegments) && !h.segments.intersects(req.segments)) continue;
+          const Campaign& c = cat.campaigns[it.campaign];
+          if ((h.flags & kHasEvent) && c.event_id != req.event_id) continue;
+          if ((h.flags & kHasMetros) && !std::binary_search(c.metros.begin(), c.metros.end(), req.metro)) continue;
+        }
+        if (h.budget_micros > 0 &&
+            spent_[it.campaign].load(std::memory_order_relaxed) + h.price_micros > h.budget_micros) {
+          ++skip_budget;
+          continue;
+        }
+        if (h.cap_max > 0 && s.cap_count[it.campaign] >= h.cap_max) {
+          ++skip_cap;
+          continue;
+        }
+        if (s.cooled[it.creative]) {
+          ++skip_cool;
+          continue;
+        }
+        s.cands.push_back(Candidate{it.creative, it.campaign, h.category, dur, h.price_micros});
+        break;
       }
-      if (c.cpm < req.min_cpm_per_sec * creative.duration_s) continue;
-      if (s.cooled[cr]) {
-        ++skip_cool;
-        continue;
-      }
-      s.cands.push_back(Candidate{cr, ci, c.category, creative.duration_s, price});
     }
   }
   for (uint32_t ci : s.touched_cmp) s.cap_count[ci] = 0;
@@ -124,6 +187,7 @@ Decision Engine::decide(const PodRequest& req, uint32_t now) {
   s.touched_cmp.clear();
   s.touched_cr.clear();
   d.eligible = static_cast<int>(s.cands.size());
+  d.scanned = scanned;
 
   // 3. Solve.
   PodPlan plan = PodBuilder::solve(s.cands.data(), static_cast<int>(s.cands.size()), req.pod_dur_s, req.max_slots, s.pod);
