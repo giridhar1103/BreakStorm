@@ -110,7 +110,7 @@ bool Engine::reserve_budget(uint32_t campaign, int64_t price) {
   return false;
 }
 
-Decision Engine::decide_direct(const PodRequest& req, uint32_t now) {
+Decision Engine::decide_direct(const PodRequest& req, uint32_t now, bool commit) {
   const uint64_t t0 = mono_ns();
   const Catalog& cat = *catalog_;
   Decision d;
@@ -204,7 +204,7 @@ Decision Engine::decide_direct(const PodRequest& req, uint32_t now) {
   uint64_t lost = 0;
   for (int idx : plan.chosen) {
     const Candidate& c = s.cands[idx];
-    if (!reserve_budget(c.campaign, c.price_micros)) {
+    if (commit && !reserve_budget(c.campaign, c.price_micros)) {
       ++lost;
       continue;
     }
@@ -219,8 +219,9 @@ Decision Engine::decide_direct(const PodRequest& req, uint32_t now) {
     if (nfresh < 16) fresh[nfresh++] = Exposure{c.campaign, c.creative, now};
   }
 
-  if (req.household && nfresh > 0) freq_.record(req.household, fresh, nfresh);
   for (const PodSlot& sl : d.slots) d.used_categories.push_back(sl.category);
+  if (!commit) return d;
+  if (req.household && nfresh > 0) freq_.record(req.household, fresh, nfresh);
   if (skip_budget) stats_.skipped_budget.add(skip_budget);
   if (skip_cap) stats_.skipped_freq_cap.add(skip_cap);
   if (skip_cool) stats_.skipped_cooldown.add(skip_cool);

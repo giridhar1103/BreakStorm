@@ -83,7 +83,9 @@ TEST(parse_bids_skips_bad_entries) {
 TEST(bid_cache_hands_out_each_bundle_once_and_expires) {
   bs::BidCache cache;
   std::vector<std::vector<bs::Bid>> bundles(3, std::vector<bs::Bid>{bid("a", "qsr", 30, 10)});
-  cache.put(7, bundles, 100);
+  cache.put(7, bundles, 40, 100);
+  std::vector<bs::Bid> early;
+  CHECK(!cache.take(7, 39, early));  // not active yet
   CHECK_EQ(cache.bundles(), size_t{3});
   std::vector<bs::Bid> out;
   CHECK(cache.take(7, 50, out));

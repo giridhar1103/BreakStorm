@@ -88,7 +88,9 @@ class Engine {
   Engine(std::shared_ptr<const Catalog> catalog, EngineOptions opts = {});
 
   // Direct-sold spots only. Follow with fill_programmatic (optional) and finish.
-  Decision decide_direct(const PodRequest& req, uint32_t now_unix);
+  // With commit=false nothing is recorded (no exposures, no spend, no stats):
+  // a dry run used to forecast what a future break will need.
+  Decision decide_direct(const PodRequest& req, uint32_t now_unix, bool commit = true);
   // Adds the best subset of bids that fits the remaining time and slots and
   // keeps separation with what is already in the pod. Returns spots added.
   int fill_programmatic(Decision& d, const PodRequest& req, const std::vector<Bid>& bids);

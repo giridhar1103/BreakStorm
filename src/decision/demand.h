@@ -43,14 +43,17 @@ bool parse_bids(std::string_view body, std::vector<Bid>& out);
 
 class BidCache {
  public:
-  void put(uint64_t cohort, std::vector<std::vector<Bid>> bundles, uint32_t expires_unix);
-  // Pops one unexpired bundle for the cohort.
+  // Bundles become usable at not_before (so pre-break traffic cannot eat
+  // what was bought for the break) and are dropped after expires.
+  void put(uint64_t cohort, std::vector<std::vector<Bid>> bundles, uint32_t not_before_unix, uint32_t expires_unix);
+  // Pops one active, unexpired bundle for the cohort.
   bool take(uint64_t cohort, uint32_t now_unix, std::vector<Bid>& out);
   size_t bundles() const { return count_.load(std::memory_order_relaxed); }
   void clear();
 
  private:
   struct Bundle {
+    uint32_t not_before = 0;
     uint32_t expires = 0;
     std::vector<Bid> bids;
   };

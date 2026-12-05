@@ -8,7 +8,7 @@
 namespace bs {
 
 namespace {
-constexpr uint64_t kDecayEvery = 20000;  // halve history every N observations
+constexpr uint64_t kDecayEvery = 3000;  // halve history every N pods: recent traffic matters most
 }
 
 Cohort cohort_of(const PodRequest& req) {
@@ -62,13 +62,14 @@ bool parse_bids(std::string_view body, std::vector<Bid>& out) {
   return true;
 }
 
-void BidCache::put(uint64_t cohort, std::vector<std::vector<Bid>> bundles, uint32_t expires_unix) {
+void BidCache::put(uint64_t cohort, std::vector<std::vector<Bid>> bundles, uint32_t not_before_unix,
+                   uint32_t expires_unix) {
   Shard& s = shard(cohort);
   std::lock_guard<std::mutex> lock(s.mu);
   auto& q = s.map[cohort];
   for (auto& b : bundles) {
     if (b.empty()) continue;
-    q.push_back(Bundle{expires_unix, std::move(b)});
+    q.push_back(Bundle{not_before_unix, expires_unix, std::move(b)});
     count_.fetch_add(1, std::memory_order_relaxed);
   }
 }
@@ -80,6 +81,7 @@ bool BidCache::take(uint64_t cohort, uint32_t now_unix, std::vector<Bid>& out) {
   if (it == s.map.end()) return false;
   auto& q = it->second;
   while (!q.empty()) {
+    if (q.front().not_before > now_unix) return false;  // bought for a break that has not started
     Bundle b = std::move(q.front());
     q.pop_front();
     count_.fetch_sub(1, std::memory_order_relaxed);
