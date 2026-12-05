@@ -116,13 +116,26 @@ void Service::handle_pod(const http::Request& req, http::Response& resp) {
       cache_hits_.add();
       engine_.fill_programmatic(*d, *pr, bundle);
     } else {
-      // Live call. The worker moves on; the reply is sent from the callback.
-      live_calls_.add();
       if (!tl_live) {
         tl_live = std::make_unique<http::Upstream>(
             *http::Loop::current(), http::UpstreamOptions{opts_.demand_host, static_cast<uint16_t>(opts_.demand_port),
                                                          opts_.demand_conns});
       }
+      const size_t max_queue =
+          static_cast<size_t>(opts_.demand_max_queue >= 0 ? opts_.demand_max_queue : opts_.demand_conns);
+      if (tl_live->queued() >= max_queue) {
+        // A full pool is already waiting: this call would spend its budget in
+        // the queue and still miss. Answer now with what we have.
+        live_shed_.add();
+        engine_.finish(*d, *pr);
+        render(*pr, *d, resp);
+        const uint64_t spent = http::Loop::now_ns() - t0;
+        handler_ns_.record(spent);
+        pod_total_ns_.record(spent);
+        return;
+      }
+      // Live call. The worker moves on; the reply is sent from the callback.
+      live_calls_.add();
       std::vector<std::string_view> exclude;
       for (uint16_t c : d->used_categories) {
         if (c < catalog_->categories.size()) exclude.push_back(catalog_->categories[c]);
@@ -345,6 +358,7 @@ void Service::handle_state(http::Response& resp) {
   num("live_calls", static_cast<double>(live_calls_.value()));
   num("live_timeouts", static_cast<double>(live_timeouts_.value()));
   num("live_failures", static_cast<double>(live_failures_.value()));
+  num("live_shed", static_cast<double>(live_shed_.value()));
   num("prefetch_calls", static_cast<double>(prefetch_calls_.value()));
   num("prefetch_bundles", static_cast<double>(prefetch_bundles_.value()));
   num("cache_bundles", static_cast<double>(cache_.bundles()));
@@ -378,6 +392,8 @@ void Service::handle_metrics(http::Response& resp) {
   prom_counter(b, "bs_live_bid_ok_total", "Live bid calls answered in time", live_ok_.value());
   prom_counter(b, "bs_live_bid_timeouts_total", "Live bid calls past the deadline", live_timeouts_.value());
   prom_counter(b, "bs_live_bid_failures_total", "Live bid calls that failed", live_failures_.value());
+  prom_counter(b, "bs_live_bid_shed_total", "Live bid calls skipped because the queue was already full",
+               live_shed_.value());
   prom_counter(b, "bs_prefetch_calls_total", "Prefetch calls made", prefetch_calls_.value());
   prom_counter(b, "bs_prefetch_bundles_total", "Pod bundles prefetched", prefetch_bundles_.value());
   prom_counter(b, "bs_prefetch_failures_total", "Prefetch calls that failed", prefetch_failures_.value());

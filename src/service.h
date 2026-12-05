@@ -34,11 +34,12 @@ struct ServiceOptions {
   int demand_port = 0;          // 0 disables programmatic demand
   int demand_conns = 64;        // per worker
   int demand_timeout_ms = 120;  // budget for a live bid call
+  int demand_max_queue = -1;    // skip the live call when this many are already waiting (-1: one pool's worth)
   bool prefetch = true;
   int prefetch_pods_per_call = 20;
   int prefetch_slots = 6;        // bids per bundle, a few spare for separation
   int prefetch_max_inflight = 16;
-  double prefetch_safety = 1.15;  // buy a bit more than the forecast
+  double prefetch_safety = 1.25;  // leftovers just expire; running dry mid-break is what hurts
   int prefetch_margin_s = 2;      // finish this long before the break
   RenderOptions render;
 };
@@ -107,6 +108,7 @@ class Service {
   metrics::Counter live_ok_;
   metrics::Counter live_timeouts_;
   metrics::Counter live_failures_;
+  metrics::Counter live_shed_;
   metrics::Counter prefetch_calls_;
   metrics::Counter prefetch_bundles_;
   metrics::Counter prefetch_failures_;
