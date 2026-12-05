@@ -73,6 +73,9 @@ def main():
     ap.add_argument("--advertisers", type=int, default=320)
     ap.add_argument("--seed", type=int, default=7)
     ap.add_argument("--cdn", default="https://cdn.breakstorm.local")
+    ap.add_argument("--profile", choices=["network", "live"], default="network",
+                    help="live: a few event sponsors plus targeted deals, no run-of-network")
+    ap.add_argument("--event", default="evt-nfl-sun-late")
     args = ap.parse_args()
     rng = random.Random(args.seed)
 
@@ -88,6 +91,18 @@ def main():
         advertisers.append({"id": f"adv-{i:04d}", "name": name, "category": cat})
 
     campaigns = []
+    if args.profile == "live":
+        # Event sponsors: one per category, sold against this event only,
+        # capped so a household sees each sponsor once an hour.
+        sponsor_cats = ["auto", "beer", "wireless", "sports_betting", "qsr", "insurance_auto"]
+        for k, cat in enumerate(sponsor_cats):
+            adv = next(a for a in advertisers if a["category"] == cat)
+            cid = f"cr-sp{k:02d}"
+            campaigns.append({
+                "id": f"sponsor-{k:02d}", "advertiser": adv["id"], "cpm": round(rng.uniform(55, 85), 2),
+                "event": args.event, "freq_cap": {"max": 1, "window_s": 3600},
+                "creatives": [{"id": cid, "duration": 30, "url": f"{args.cdn}/{cid}.mp4"}],
+            })
     for i in range(args.campaigns):
         adv = advertisers[rng.randrange(len(advertisers))]
         cpm = round(min(140.0, rng.lognormvariate(3.4, 0.45)), 2)  # median around $30
@@ -100,11 +115,13 @@ def main():
         }
         if rng.random() < 0.85:
             camp["freq_cap"] = {"max": rng.choice([1, 2, 3, 4, 6]), "window_s": rng.choice([3600, 6 * 3600, 86400])}
-        if rng.random() < 0.45:
+        if args.profile == "live" or rng.random() < 0.45:
             camp["segments"] = rng.sample(SEGMENTS, rng.choice([1, 1, 2, 3]))
+        if args.profile == "live":
+            camp["freq_cap"] = {"max": 1, "window_s": 3600}
         if rng.random() < 0.20:
             camp["metros"] = rng.sample(METROS, rng.choice([1, 2, 3]))
-        if rng.random() < 0.06:
+        if args.profile == "network" and rng.random() < 0.06:
             camp["event"] = rng.choice(LIVE_EVENTS)
             camp["cpm"] = round(cpm * rng.uniform(1.6, 2.8), 2)  # live premium
         for j, dur in enumerate(pick_durations(rng)):
@@ -121,7 +138,7 @@ def main():
         {"id": "psa-5a", "duration": 5, "url": f"{args.cdn}/psa-5a.mp4"},
     ]
     doc = {
-        "version": f"synthetic-s{args.seed}-c{args.campaigns}",
+        "version": f"synthetic-{args.profile}-s{args.seed}-c{args.campaigns}",
         "policy": {"creative_cooldown_s": 1200, "max_pod_s": 300},
         "advertisers": advertisers,
         "campaigns": campaigns,
