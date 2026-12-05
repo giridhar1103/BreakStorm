@@ -33,8 +33,12 @@ add_library(bscore STATIC
   src/decision/request.cc
   src/decision/pod_builder.cc
   src/decision/engine.cc
+  src/decision/engine_ops.cc
   src/decision/vast.cc
   src/decision/demand.cc
+  src/model/features.cc
+  src/model/ftrl.cc
+  src/sim/world.cc
   src/metrics/metrics.cc
   src/service.cc
 )
@@ -64,6 +68,7 @@ add_executable(bstests
   tests/server_test.cc
   tests/client_test.cc
   tests/demand_test.cc
+  tests/auction_test.cc
 )
 target_link_libraries(bstests PRIVATE bscore)
 add_test(NAME bstests COMMAND bstests WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})

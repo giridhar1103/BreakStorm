@@ -1,13 +1,18 @@
-// Turns a pod request into an ordered pod.
+// Turns a pod request into an ordered, priced pod.
 //
-// Pipeline per request:
-//   1. snapshot the household's recent exposures
-//   2. filter campaigns: live event, segments, metro, price floor, budget,
-//      frequency cap, creative cooldown, allowed durations
+// Per request:
+//   1. snapshot the household's recent exposures (caps, cooldowns, fatigue)
+//   2. scan (category, duration) buckets, sorted by the most each campaign
+//      could ever be worth, and keep the most valuable eligible spot in each.
+//      Value depends on how the campaign buys: fixed deals pay their CPM,
+//      auction CPM bids are scaled by the pacing multiplier, and CPC or CPA
+//      bids are worth bid x predicted response rate (online FTRL model).
+//      Once a spot's upper bound cannot beat the bucket's best, stop.
 //   3. solve the pod exactly (PodBuilder)
-//   4. commit spend atomically; a spot that loses the budget race is dropped
-//   5. fill leftover seconds with house spots; what still remains is slate
-//   6. record exposures and check separation as a guard
+//   4. price auction winners by VCG: each pays the value it displaces from
+//      everyone else, found by solving the pod again without it
+//   5. commit spend; a spot that loses the budget race is dropped
+//   6. fill leftover seconds with house spots; what still remains is slate
 #pragma once
 
 #include <atomic>
@@ -21,6 +26,7 @@
 #include "decision/request.h"
 #include "freq/freq_store.h"
 #include "metrics/metrics.h"
+#include "model/ftrl.h"
 
 namespace bs {
 
@@ -40,11 +46,16 @@ struct PodSlot {
   // Direct: index into catalog creatives. Programmatic: index into
   // Decision::prog. House: index into catalog house spots.
   uint32_t creative = 0;
+  uint32_t campaign = UINT32_MAX;  // Direct only
   SlotSource source = SlotSource::Direct;
+  BidType bid_type = BidType::Fixed;
   int duration_s = 0;
-  int64_t price_micros = 0;
+  int64_t value_micros = 0;   // what the spot was worth when ranked
+  int64_t price_micros = 0;   // what it pays (VCG for auction spots)
+  float response = 0;         // predicted response rate when ranked
+  uint8_t exposures = 0;      // household exposures to this campaign before now
   uint16_t category = 0;
-  int sequence = 0;  // 1-based position in the break
+  int sequence = 0;           // 1-based position in the break
 };
 
 struct Decision {
@@ -54,7 +65,8 @@ struct Decision {
   int prog_s = 0;
   int house_s = 0;
   int slate_s = 0;
-  int64_t revenue_micros = 0;
+  int64_t revenue_micros = 0;  // sum of prices paid
+  int64_t welfare_micros = 0;  // sum of values of paid spots
   int eligible = 0;  // best spot per (category, duration) handed to the solver
   int scanned = 0;   // spots looked at to find them
   uint64_t decide_ns = 0;  // CPU time in the engine, excluding upstream waits
@@ -62,8 +74,33 @@ struct Decision {
   std::vector<uint16_t> used_categories;
 };
 
+// Why a creative did or did not make it into the pod.
+enum class Verdict : uint8_t {
+  Won, Outranked, NotChosen, Event, Audience, Market, Budget, FreqCap, Cooldown, Duration, BelowFloor,
+};
+const char* verdict_name(Verdict v);
+
+struct ExplainRow {
+  uint32_t campaign = 0;
+  uint32_t creative = 0;
+  Verdict verdict = Verdict::NotChosen;
+  int64_t value_micros = 0;
+  int64_t price_micros = 0;
+  float response = 0;
+  float pace = 1;
+  uint32_t beaten_by = UINT32_MAX;  // campaign that took the bucket
+  int slot = 0;
+};
+
+struct Explanation {
+  Decision decision;
+  std::vector<ExplainRow> rows;
+};
+
 struct EngineOptions {
   size_t freq_capacity = 200000;  // household slots
+  FtrlOptions model;
+  bool vcg = true;  // false: auction winners pay their own value (first price)
 };
 
 struct EngineStats {
@@ -75,19 +112,30 @@ struct EngineStats {
   metrics::Counter slate_seconds;
   metrics::Counter pods_with_slate;
   metrics::Counter revenue_micros;
+  metrics::Counter welfare_micros;
   metrics::Counter skipped_budget;
   metrics::Counter skipped_freq_cap;
   metrics::Counter skipped_cooldown;
   metrics::Counter lost_budget_race;
   metrics::Counter separation_violations;
+  metrics::Counter learned;
+  metrics::Counter responses;
   metrics::Histogram decide_ns;
+};
+
+struct PacingRow {
+  uint32_t campaign = 0;
+  int64_t budget_micros = 0;
+  int64_t spent_micros = 0;
+  int64_t target_micros = 0;  // where even delivery would be by now
+  float pace = 1;
 };
 
 class Engine {
  public:
   Engine(std::shared_ptr<const Catalog> catalog, EngineOptions opts = {});
 
-  // Direct-sold spots only. Follow with fill_programmatic (optional) and finish.
+  // Direct-sold and auction spots. Follow with fill_programmatic (optional) and finish.
   // With commit=false nothing is recorded (no exposures, no spend, no stats):
   // a dry run used to forecast what a future break will need.
   Decision decide_direct(const PodRequest& req, uint32_t now_unix, bool commit = true);
@@ -98,13 +146,28 @@ class Engine {
   void finish(Decision& d, const PodRequest& req);
   // decide_direct + finish.
   Decision decide(const PodRequest& req, uint32_t now_unix);
+  // A dry-run decision plus the fate of every creative in the catalog.
+  Explanation explain(const PodRequest& req, uint32_t now_unix);
+
+  // Feed back whether the viewer responded to a spot that ran.
+  void learn(const PodRequest& req, const PodSlot& slot, bool responded, uint32_t now_unix);
+  // Predicted response rate as if in slot 1 (what ranking uses).
+  double predict(const PodRequest& req, uint32_t campaign, uint32_t creative, int exposures, uint32_t now_unix) const;
+
+  // Budget pacing: call about once a second. Moves each auction campaign's
+  // multiplier so spend tracks an even line over the flight.
+  void tick(uint32_t now_unix);
+  std::vector<PacingRow> pacing(uint32_t now_unix) const;
+  float pace(uint32_t campaign) const { return pace_[campaign].load(std::memory_order_relaxed); }
 
   // Category index used for a bid's category name.
   uint16_t bid_category(std::string_view name) const;
 
   const Catalog& catalog() const { return *catalog_; }
   const FreqStore& freq() const { return freq_; }
+  const Ftrl& model() const { return model_; }
   EngineStats& stats() { return stats_; }
+  bool vcg() const { return opts_.vcg; }
 
   int64_t spent_micros(uint32_t campaign) const { return spent_[campaign].load(std::memory_order_relaxed); }
 
@@ -112,44 +175,48 @@ class Engine {
   void write_metrics(std::string& out) const;
 
  private:
+  Decision decide_impl(const PodRequest& req, uint32_t now, bool commit, Explanation* ex);
   bool reserve_budget(uint32_t campaign, int64_t price);
 
-  // Compact copy of the fields the eligibility scan reads, laid out so the
-  // whole catalog's hot data stays in cache (64 bytes per campaign).
+  // Compact copy of the fields the scan reads, so the hot data stays in cache.
   enum : uint8_t { kHasSegments = 1, kHasMetros = 2, kHasEvent = 4 };
   struct alignas(64) HotCampaign {
     SegMask segments;
-    int64_t price_micros = 0;
+    int64_t price_micros = 0;   // Fixed and Cpm
+    int64_t upper_micros = 0;   // most this campaign can be worth per impression
     int64_t budget_micros = 0;
+    double bid = 0;             // Cpc and Cpa
     uint32_t first_creative = 0;
     uint16_t category = 0;
     uint8_t n_creatives = 0;
     uint8_t cap_max = 0;
     uint8_t flags = 0;
+    BidType bid_type = BidType::Fixed;
   };
   struct HotCreative {
     uint16_t duration_s = 0;
-    uint16_t dur_slot = 0;  // dense index of this duration, for the reduction table
+    uint16_t dur_slot = 0;  // dense index of this duration
   };
-
-  // Spots bucketed by (category, duration) and sorted by price, best first.
-  // The first eligible spot in a bucket is the only one from that bucket an
-  // optimal pod can use, so the scan stops there.
+  // Spots bucketed by (category, duration), sorted by upper bound, best first.
   struct BucketItem {
     uint32_t creative = 0;
     uint32_t campaign = 0;
   };
 
   std::shared_ptr<const Catalog> catalog_;
+  EngineOptions opts_;
   std::vector<HotCampaign> hot_;
   std::vector<HotCreative> hot_creatives_;
   int n_dur_slots_ = 0;
-  std::vector<int> slot_duration_;       // duration slot -> seconds
-  std::vector<uint32_t> bucket_start_;   // (category * n_dur_slots + slot) -> offset
+  std::vector<int> slot_duration_;
+  std::vector<uint32_t> bucket_start_;
   std::vector<BucketItem> bucket_items_;
   FreqStore freq_;
   std::unique_ptr<std::atomic<int64_t>[]> spent_;
+  std::unique_ptr<std::atomic<float>[]> pace_;
+  std::atomic<uint32_t> flight_start_{0};
   HouseFiller house_;
+  Ftrl model_;
   mutable EngineStats stats_;
 };
 
