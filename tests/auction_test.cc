@@ -250,3 +250,26 @@ TEST(pacing_slows_overspenders_and_speeds_up_laggards) {
   auto rows = eng.pacing(10100);
   CHECK_EQ(rows.size(), size_t{2});
 }
+
+TEST(pacing_flights_roll_over_and_reset_budgets) {
+  std::string j = R"({"version":"t","policy":{"creative_cooldown_s":0,"flight_s":100},
+    "advertisers":[{"id":"a","category":"auto"}],
+    "campaigns":[{"id":"x","advertiser":"a","bid_type":"cpm","cpm":50,"budget":0.2,"creatives":[{"id":"x1","duration":30}]}],
+    "house":[]})";
+  std::string err;
+  auto cat = bs::Catalog::load_json(j, &err);
+  bs::Engine eng(cat);
+  eng.tick(1000);
+  eng.tick(1000);
+  bs::PodRequest r;
+  r.request_id = "t";
+  r.pod_dur_s = 30;
+  r.max_slots = 1;
+  r.min_cpm_per_sec = 1.0;
+  for (int i = 0; i < 10; ++i) eng.decide(r, 1001);
+  CHECK(eng.spent_micros(0) >= 150000);  // most of the $0.20
+  eng.tick(1100);                        // flight over: next one starts fresh
+  CHECK_EQ(eng.spent_micros(0), int64_t{0});
+  CHECK_EQ(eng.flights_completed(), 1u);
+  CHECK(eng.pace(0) >= 0.99f);
+}

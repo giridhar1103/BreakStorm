@@ -155,6 +155,20 @@ void Engine::tick(uint32_t now) {
     last_tick_ = now;
     return;
   }
+  // Budgets are per flight, like daily budgets; when a flight ends the next one
+  // starts fresh. The demo compresses a day into policy.flight_s.
+  if (now >= start + static_cast<uint32_t>(cat.policy.flight_s)) {
+    flight_start_.store(now, std::memory_order_relaxed);
+    start = now;
+    for (size_t i = 0; i < cat.campaigns.size(); ++i) {
+      if (!cat.campaigns[i].auctioned()) continue;
+      spent_[i].store(0, std::memory_order_relaxed);
+      pace_[i].store(1.0f, std::memory_order_relaxed);
+      last_spent_[i] = 0;
+      spend_rate_[i] = 0;
+    }
+    flights_.fetch_add(1, std::memory_order_relaxed);
+  }
   const double dt = std::max<double>(1.0, static_cast<double>(now - last_tick_));
   last_tick_ = now;
   const double end = static_cast<double>(start) + cat.policy.flight_s;

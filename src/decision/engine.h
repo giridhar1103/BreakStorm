@@ -159,6 +159,8 @@ class Engine {
   void tick(uint32_t now_unix);
   std::vector<PacingRow> pacing(uint32_t now_unix) const;
   float pace(uint32_t campaign) const { return pace_[campaign].load(std::memory_order_relaxed); }
+  uint32_t flights_completed() const { return flights_.load(std::memory_order_relaxed); }
+  uint32_t flight_start() const { return flight_start_.load(std::memory_order_relaxed); }
 
   // Category index used for a bid's category name.
   uint16_t bid_category(std::string_view name) const;
@@ -219,6 +221,7 @@ class Engine {
   std::vector<int64_t> last_spent_;
   std::vector<double> spend_rate_;  // smoothed micro-USD per second
   uint32_t last_tick_ = 0;
+  std::atomic<uint32_t> flights_{0};
   HouseFiller house_;
   Ftrl model_;
   mutable EngineStats stats_;

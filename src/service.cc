@@ -728,7 +728,9 @@ void Service::handle_pacing(http::Response& resp) {
   const Catalog& cat = *catalog_;
   auto rows = engine_.pacing(now);
   std::string& b = resp.body;
-  b = "{\"flight_s\":" + std::to_string(cat.policy.flight_s) + ",\"rows\":[";
+  b = "{\"flight_s\":" + std::to_string(cat.policy.flight_s) + ",\"flight_started\":" +
+      std::to_string(engine_.flight_start()) + ",\"flights_completed\":" + std::to_string(engine_.flights_completed()) +
+      ",\"now\":" + std::to_string(now) + ",\"rows\":[";
   for (size_t i = 0; i < rows.size(); ++i) {
     const auto& r = rows[i];
     const Campaign& c = cat.campaigns[r.campaign];
@@ -773,8 +775,8 @@ void Service::handle_timeseries(http::Response& resp) {
     json::append_number(b, pod_s > 0 ? std::round(1000.0 * static_cast<double>(c.paid_s - a.paid_s) / pod_s) / 10.0 : 0.0);
     b += ",\"programmatic\":";
     json::append_number(b, pod_s > 0 ? std::round(1000.0 * static_cast<double>(c.prog_s - a.prog_s) / pod_s) / 10.0 : 0.0);
-    b += ",\"rpm\":";  // revenue per thousand breaks, USD
-    json::append_number(b, pods > 0 ? std::round(static_cast<double>(c.revenue - a.revenue) / pods * 100.0) / 100.0 : 0.0);
+    b += ",\"rpm\":";  // revenue per thousand breaks, USD: micro-USD per break x 1000 / 1e6
+    json::append_number(b, pods > 0 ? std::round(static_cast<double>(c.revenue - a.revenue) / pods / 10.0) / 100.0 : 0.0);
     b += ",\"responses_per_s\":";
     json::append_number(b, std::round(static_cast<double>(c.responses - a.responses) / dt * 10) / 10);
     b += ",\"live_calls_per_s\":";
