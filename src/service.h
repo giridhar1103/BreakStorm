@@ -66,7 +66,8 @@ class Service {
   void handle_state(http::Response& resp);
   void handle_metrics(http::Response& resp);
 
-  void prefetch_call(Cohort cohort, int pods, uint32_t expires);  // runs on worker 0
+  void prefetch_call(Cohort cohort, int pods, uint32_t not_before, uint32_t expires);  // runs on worker 0
+  void remember(const std::shared_ptr<PodRequest>& req);
   void pump_prefetch();                                            // runs on worker 0
 
   std::shared_ptr<const Catalog> catalog_;
@@ -83,8 +84,19 @@ class Service {
   struct PrefetchJob {
     Cohort cohort;
     int pods = 0;
+    uint32_t not_before = 0;
     uint32_t expires = 0;
   };
+
+  // A sample of recent pod requests. Break planning replays them through the
+  // direct-sold engine (dry run, at the break's start time) to forecast how
+  // many pods will need programmatic fill and for which cohorts. Unlike a
+  // trailing average this sees caps that viewers have already used up.
+  static constexpr size_t kRecent = 4096;
+  std::mutex recent_mu_;
+  std::vector<std::shared_ptr<const PodRequest>> recent_;
+  size_t recent_next_ = 0;
+  std::atomic<uint64_t> recent_seen_{0};
   std::vector<PrefetchJob> prefetch_queue_;
   int prefetch_inflight_ = 0;
 

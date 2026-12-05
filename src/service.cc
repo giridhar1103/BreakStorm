@@ -86,6 +86,7 @@ void Service::handle_pod(const http::Request& req, http::Response& resp) {
     bad_requests_.add();
     return error_body(resp, 422, err);
   }
+  remember(pr);
   const bool want_json = req.query_param("format") == "json" ||
                          req.header("accept").find("application/json") != std::string_view::npos;
   const uint32_t now = unix_now();
@@ -158,6 +159,18 @@ void Service::handle_pod(const http::Request& req, http::Response& resp) {
   pod_total_ns_.record(spent);
 }
 
+void Service::remember(const std::shared_ptr<PodRequest>& req) {
+  // Keep every 4th request; plenty for a forecast and cheap on the hot path.
+  if ((recent_seen_.fetch_add(1, std::memory_order_relaxed) & 3) != 0) return;
+  std::lock_guard<std::mutex> lock(recent_mu_);
+  if (recent_.size() < kRecent) {
+    recent_.push_back(req);
+  } else {
+    recent_[recent_next_] = req;
+    recent_next_ = (recent_next_ + 1) % kRecent;
+  }
+}
+
 void Service::handle_leap(const http::Request& req, http::Response& resp) {
   if (req.method != "POST") return error_body(resp, 405, "use POST");
   json::Value v;
@@ -203,21 +216,46 @@ void Service::handle_break(const http::Request& req, http::Response& resp) {
   }
   if (streams <= 0) return error_body(resp, 409, "no concurrent-streams report for this event yet");
 
-  // Forecast: every stream asks for this pod; the learned share of pods that
-  // need programmatic tells how many bundles to buy, split by cohort mix.
-  const double need_rate = mix_.need_rate();
-  const auto shares = mix_.top(128);
+  // Forecast by replaying recent requests through direct-sold decisioning
+  // as of the break's start: the share that comes up short, and their
+  // cohorts, scale up to the expected audience.
+  const uint32_t now = unix_now();
+  const uint32_t break_at = now + static_cast<uint32_t>(lead);
+  std::vector<std::shared_ptr<const PodRequest>> sample;
+  {
+    std::lock_guard<std::mutex> lock(recent_mu_);
+    sample = recent_;
+  }
+  if (sample.size() > 2000) sample.resize(2000);
+  std::map<uint64_t, std::pair<Cohort, int>> short_by_cohort;
+  int short_pods = 0;
+  for (const auto& r : sample) {
+    Decision dry = engine_.decide_direct(*r, break_at, false);
+    const std::vector<int> durs = bid_durations(*r);
+    const int gap = r->pod_dur_s - dry.paid_s;
+    if (static_cast<int>(dry.slots.size()) < r->max_slots && gap >= *std::min_element(durs.begin(), durs.end())) {
+      ++short_pods;
+      Cohort c = cohort_of(*r);
+      auto& e = short_by_cohort[c.key()];
+      e.first = c;
+      ++e.second;
+    }
+  }
+  const double need_rate = sample.empty() ? mix_.need_rate() : static_cast<double>(short_pods) / static_cast<double>(sample.size());
   const double total = static_cast<double>(streams) * need_rate * opts_.prefetch_safety;
-  const uint32_t expires = unix_now() + static_cast<uint32_t>(lead) + static_cast<uint32_t>(duration) + 30;
+  const uint32_t not_before = break_at > 0 ? break_at - 1 : 0;
+  const uint32_t expires = break_at + static_cast<uint32_t>(duration) + 30;
   std::vector<PrefetchJob> jobs;
   int64_t planned = 0;
-  for (const auto& s : shares) {
-    int bundles = static_cast<int>(std::ceil(total * s.share));
+  for (const auto& [key, e] : short_by_cohort) {
+    const double share = static_cast<double>(e.second) / static_cast<double>(short_pods);
+    int bundles = static_cast<int>(std::ceil(total * share));
     for (int left = bundles; left > 0; left -= opts_.prefetch_pods_per_call) {
-      jobs.push_back(PrefetchJob{s.cohort, std::min(left, opts_.prefetch_pods_per_call), expires});
+      jobs.push_back(PrefetchJob{e.first, std::min(left, opts_.prefetch_pods_per_call), not_before, expires});
     }
     planned += bundles;
   }
+  const size_t n_cohorts = short_by_cohort.size();
   const double window = std::max(0.5, lead - opts_.prefetch_margin_s);
 
   // Spread the calls evenly across the lead window on worker 0.
@@ -238,7 +276,8 @@ void Service::handle_break(const http::Request& req, http::Response& resp) {
   json::append_quoted(resp.body, event);
   resp.body += ",\"streams\":" + std::to_string(streams) + ",\"need_rate\":";
   json::append_number(resp.body, std::round(need_rate * 1000) / 1000);
-  resp.body += ",\"bundles_planned\":" + std::to_string(planned) + ",\"cohorts\":" + std::to_string(shares.size()) +
+  resp.body += ",\"sampled\":" + std::to_string(sample.size()) + ",\"bundles_planned\":" + std::to_string(planned) +
+               ",\"cohorts\":" + std::to_string(n_cohorts) +
                ",\"window_s\":";
   json::append_number(resp.body, window);
   resp.body += "}";
@@ -248,11 +287,11 @@ void Service::pump_prefetch() {
   while (prefetch_inflight_ < opts_.prefetch_max_inflight && !prefetch_queue_.empty()) {
     PrefetchJob job = prefetch_queue_.back();
     prefetch_queue_.pop_back();
-    prefetch_call(job.cohort, job.pods, job.expires);
+    prefetch_call(job.cohort, job.pods, job.not_before, job.expires);
   }
 }
 
-void Service::prefetch_call(Cohort cohort, int pods, uint32_t expires) {
+void Service::prefetch_call(Cohort cohort, int pods, uint32_t not_before, uint32_t expires) {
   if (!tl_prefetch) {
     tl_prefetch = std::make_unique<http::Upstream>(
         *http::Loop::current(), http::UpstreamOptions{opts_.demand_host, static_cast<uint16_t>(opts_.demand_port),
@@ -263,7 +302,7 @@ void Service::prefetch_call(Cohort cohort, int pods, uint32_t expires) {
   const int slots = opts_.prefetch_slots;
   std::string body = bid_request_body(*catalog_, cohort, slots, {15, 30}, {}, pods);
   // Prefetch can wait longer than a viewer: it has the whole lead window.
-  tl_prefetch->post("/bid", std::move(body), 2'000'000'000ull, [this, cohort, slots, expires](http::UpstreamResult r) {
+  tl_prefetch->post("/bid", std::move(body), 2'000'000'000ull, [this, cohort, slots, not_before, expires](http::UpstreamResult r) {
     --prefetch_inflight_;
     std::vector<Bid> bids;
     if (r.status == 200 && parse_bids(r.body, bids)) {
@@ -274,7 +313,7 @@ void Service::prefetch_call(Cohort cohort, int pods, uint32_t expires) {
                              std::make_move_iterator(bids.begin() + static_cast<long>(end)));
       }
       prefetch_bundles_.add(bundles.size());
-      cache_.put(cohort.key(), std::move(bundles), expires);
+      cache_.put(cohort.key(), std::move(bundles), not_before, expires);
     } else {
       prefetch_failures_.add();
     }
