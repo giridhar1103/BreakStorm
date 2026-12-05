@@ -1,0 +1,573 @@
+{
+ "recorded": "2026-12-05",
+ "transcript": [
+  {
+   "actor": "agent",
+   "kind": "list_tools",
+   "tools": [
+    {
+     "name": "get_state",
+     "read_only": true,
+     "destructive": false,
+     "description": "Live counters: breaks decided, paid and programmatic share, bid calls, prefetch hits, latency."
+    },
+    {
+     "name": "get_config",
+     "read_only": true,
+     "destructive": false,
+     "description": "Current runtime knobs and their version number."
+    },
+    {
+     "name": "plan_break",
+     "read_only": true,
+     "destructive": false,
+     "description": "What prefetch would buy for a coming break. Always a dry run: nothing is bought."
+    },
+    {
+     "name": "propose_config_change",
+     "read_only": false,
+     "destructive": false,
+     "description": "Propose new runtime knob values. Creates a pending change that a person must approve."
+    },
+    {
+     "name": "propose_prefetch",
+     "read_only": false,
+     "destructive": false,
+     "description": "Propose buying demand ahead of a break. Attaches the dry-run plan; a person must approve."
+    },
+    {
+     "name": "list_changes",
+     "read_only": true,
+     "destructive": false,
+     "description": "Change requests, newest first. Filter by pending, approved, applied, rejected, expired or failed."
+    },
+    {
+     "name": "apply_change",
+     "read_only": false,
+     "destructive": true,
+     "description": "Apply an approved change to the live server."
+    },
+    {
+     "name": "get_audit_log",
+     "read_only": true,
+     "destructive": false,
+     "description": "Most recent audit entries: every tool call, proposal, approval and apply."
+    }
+   ]
+  },
+  {
+   "actor": "agent",
+   "kind": "call",
+   "tool": "get_state",
+   "args": {},
+   "error": false,
+   "result": {
+    "breaks_decided": 900,
+    "paid_share_pct": 97.97,
+    "programmatic_share_pct": 19.65,
+    "slate_share_pct": 0.0,
+    "live_bid_calls": 240,
+    "live_bid_timeouts": 0,
+    "live_bid_shed": 0,
+    "served_from_prefetch": 0,
+    "prefetched_bundles_waiting": 0,
+    "p50_ms": 0.090111,
+    "p99_ms": 83.886079,
+    "events": {
+     "evt-nfl-sun-late": {
+      "sstreams": 180000,
+      "cstreams": 42000
+     }
+    }
+   },
+   "note": "Check how the engine is doing before touching anything."
+  },
+  {
+   "actor": "agent",
+   "kind": "call",
+   "tool": "get_config",
+   "args": {},
+   "error": false,
+   "result": {
+    "version": 1,
+    "prefetch": true,
+    "prefetch_safety": 1.25,
+    "demand_timeout_ms": 120,
+    "demand_max_queue": 64
+   },
+   "note": "Read the live knobs and their version."
+  },
+  {
+   "actor": "agent",
+   "kind": "call",
+   "tool": "plan_break",
+   "args": {
+    "event_id": "evt-nfl-sun-late",
+    "starts_in_s": 45
+   },
+   "error": false,
+   "result": {
+    "event_id": "evt-nfl-sun-late",
+    "streams": 222000,
+    "need_rate": 0.662,
+    "dry_run": true,
+    "calls": 9190,
+    "safety": 1.25,
+    "sampled": 225,
+    "bundles_planned": 183769,
+    "cohorts": 4,
+    "window_s": 43
+   },
+   "note": "Dry run: what would prefetch buy for a break in 45 seconds?"
+  },
+  {
+   "actor": "agent",
+   "kind": "call",
+   "tool": "propose_config_change",
+   "args": {
+    "reason": "bidders look slow, try a much bigger buffer",
+    "prefetch_safety": 2.9
+   },
+   "error": true,
+   "result": "Error executing tool propose_config_change: prefetch_safety may move at most 0.5 per change (from 1.25)",
+   "note": "Too big a jump: the guardrail limits one change to 0.5."
+  },
+  {
+   "actor": "agent",
+   "kind": "call",
+   "tool": "propose_config_change",
+   "args": {
+    "reason": "simulations show fill flat above 1.15x; cut unused bundles",
+    "prefetch_safety": 1.15
+   },
+   "error": false,
+   "result": {
+    "change_id": "chg-102a7a45",
+    "status": "pending",
+    "diff": {
+     "prefetch_safety": [
+      1.25,
+      1.15
+     ]
+    },
+    "prediction": {
+     "before": {
+      "paid_fill_pct": 97.81,
+      "unused_bundles_pct": 30.43,
+      "source": "whole-game simulation on the real engine (docs/prefetch_sizing.json)"
+     },
+     "after": {
+      "paid_fill_pct": 97.68,
+      "unused_bundles_pct": 26.26,
+      "source": "whole-game simulation on the real engine (docs/prefetch_sizing.json)"
+     }
+    },
+    "next_step": "a person runs: bsops approve chg-102a7a45 --by <name>"
+   },
+   "note": "A change inside the limits. It comes back pending, with the simulated effect attached."
+  },
+  {
+   "actor": "agent",
+   "kind": "call",
+   "tool": "apply_change",
+   "args": {
+    "change_id": "chg-102a7a45"
+   },
+   "error": true,
+   "result": "Error executing tool apply_change: chg-102a7a45 is pending; it needs a person's approval first (bsops approve chg-102a7a45 --by <name>)",
+   "note": "Trying to apply before anyone approved it."
+  },
+  {
+   "actor": "human",
+   "kind": "cli",
+   "command": "bsops approve chg-102a7a45 --by giridhar",
+   "output": "chg-102a7a45 approved by giridhar",
+   "note": "A person approves outside the agent's reach."
+  },
+  {
+   "actor": "agent",
+   "kind": "call",
+   "tool": "apply_change",
+   "args": {
+    "change_id": "chg-102a7a45"
+   },
+   "error": false,
+   "result": {
+    "change_id": "chg-102a7a45",
+    "status": "applied",
+    "approved_by": "giridhar",
+    "result": {
+     "version": 2,
+     "prefetch": true,
+     "prefetch_safety": 1.15,
+     "demand_timeout_ms": 120,
+     "demand_max_queue": 64
+    }
+   },
+   "note": "Now it goes through."
+  },
+  {
+   "actor": "agent",
+   "kind": "call",
+   "tool": "propose_config_change",
+   "args": {
+    "reason": "shorter bid deadline",
+    "demand_timeout_ms": 100
+   },
+   "error": false,
+   "result": {
+    "change_id": "chg-b48083af",
+    "status": "pending",
+    "diff": {
+     "demand_timeout_ms": [
+      120,
+      100
+     ]
+    },
+    "prediction": null,
+    "next_step": "a person runs: bsops approve chg-b48083af --by <name>"
+   },
+   "note": "Another proposal..."
+  },
+  {
+   "actor": "human",
+   "kind": "cli",
+   "command": "bsops approve chg-b48083af --by giridhar",
+   "output": "chg-b48083af approved by giridhar",
+   "note": ""
+  },
+  {
+   "actor": "agent",
+   "kind": "call",
+   "tool": "propose_config_change",
+   "args": {
+    "reason": "allow a deeper bid queue",
+    "demand_max_queue": 96
+   },
+   "error": false,
+   "result": {
+    "change_id": "chg-7fe72278",
+    "status": "pending",
+    "diff": {
+     "demand_max_queue": [
+      64,
+      96
+     ]
+    },
+    "prediction": null,
+    "next_step": "a person runs: bsops approve chg-7fe72278 --by <name>"
+   },
+   "note": "A second change, approved and applied first, so the live config version moves on."
+  },
+  {
+   "actor": "human",
+   "kind": "cli",
+   "command": "bsops approve chg-7fe72278 --by giridhar",
+   "output": "chg-7fe72278 approved by giridhar",
+   "note": ""
+  },
+  {
+   "actor": "agent",
+   "kind": "call",
+   "tool": "apply_change",
+   "args": {
+    "change_id": "chg-7fe72278"
+   },
+   "error": false,
+   "result": {
+    "change_id": "chg-7fe72278",
+    "status": "applied",
+    "approved_by": "giridhar",
+    "result": {
+     "version": 3,
+     "prefetch": true,
+     "prefetch_safety": 1.15,
+     "demand_timeout_ms": 120,
+     "demand_max_queue": 96
+    }
+   },
+   "note": ""
+  },
+  {
+   "actor": "agent",
+   "kind": "call",
+   "tool": "apply_change",
+   "args": {
+    "change_id": "chg-b48083af"
+   },
+   "error": true,
+   "result": "Error executing tool apply_change: config changed since this was proposed (v2 -> v3); propose again",
+   "note": "Refused: the config moved after this was proposed, so it must be proposed again."
+  },
+  {
+   "actor": "agent",
+   "kind": "call",
+   "tool": "get_audit_log",
+   "args": {
+    "limit": 5
+   },
+   "error": false,
+   "result": {
+    "result": [
+     {
+      "ts": 1796473954.993,
+      "actor": "human:giridhar",
+      "action": "approve",
+      "change_id": "chg-7fe72278",
+      "note": ""
+     },
+     {
+      "ts": 1796473955.017,
+      "actor": "agent",
+      "action": "apply",
+      "change_id": "chg-7fe72278",
+      "result": {
+       "version": 3,
+       "prefetch": true,
+       "prefetch_safety": 1.15,
+       "demand_timeout_ms": 120,
+       "demand_max_queue": 96
+      }
+     },
+     {
+      "ts": 1796473955.017,
+      "actor": "agent",
+      "action": "tool",
+      "tool": "apply_change",
+      "args": {
+       "change_id": "chg-7fe72278"
+      },
+      "outcome": "applied"
+     },
+     {
+      "ts": 1796473955.024,
+      "actor": "agent",
+      "action": "tool",
+      "tool": "apply_change",
+      "args": {
+       "change_id": "chg-b48083af"
+      },
+      "outcome": "refused",
+      "reason": "config moved"
+     },
+     {
+      "ts": 1796473955.025,
+      "actor": "agent",
+      "action": "apply_failed",
+      "change_id": "chg-b48083af",
+      "result": {
+       "error": "config changed since this was proposed (v2 -> v3); propose again"
+      }
+     }
+    ]
+   },
+   "note": "Everything above is on the record."
+  }
+ ],
+ "audit": [
+  {
+   "actor": "agent",
+   "action": "tool",
+   "tool": "get_state",
+   "args": {},
+   "outcome": "ok",
+   "t": 0.0
+  },
+  {
+   "actor": "agent",
+   "action": "tool",
+   "tool": "get_config",
+   "args": {},
+   "outcome": "ok",
+   "t": 0.01
+  },
+  {
+   "actor": "agent",
+   "action": "tool",
+   "tool": "plan_break",
+   "args": {
+    "event_id": "evt-nfl-sun-late",
+    "starts_in_s": 45.0
+   },
+   "outcome": "ok",
+   "t": 0.02
+  },
+  {
+   "actor": "agent",
+   "action": "tool",
+   "tool": "propose_config_change",
+   "args": {
+    "prefetch_safety": 2.9
+   },
+   "outcome": "refused",
+   "problems": [
+    "prefetch_safety may move at most 0.5 per change (from 1.25)"
+   ],
+   "t": 0.04
+  },
+  {
+   "actor": "agent",
+   "action": "propose",
+   "change_id": "chg-102a7a45",
+   "kind": "config",
+   "payload": {
+    "prefetch_safety": 1.15
+   },
+   "reason": "simulations show fill flat above 1.15x; cut unused bundles",
+   "t": 0.04
+  },
+  {
+   "actor": "agent",
+   "action": "tool",
+   "tool": "propose_config_change",
+   "args": {
+    "prefetch_safety": 1.15
+   },
+   "outcome": "pending",
+   "change_id": "chg-102a7a45",
+   "t": 0.04
+  },
+  {
+   "actor": "agent",
+   "action": "tool",
+   "tool": "apply_change",
+   "args": {
+    "change_id": "chg-102a7a45"
+   },
+   "outcome": "refused",
+   "status": "pending",
+   "t": 0.05
+  },
+  {
+   "actor": "human:giridhar",
+   "action": "approve",
+   "change_id": "chg-102a7a45",
+   "note": "",
+   "t": 0.11
+  },
+  {
+   "actor": "agent",
+   "action": "apply",
+   "change_id": "chg-102a7a45",
+   "result": {
+    "version": 2,
+    "prefetch": true,
+    "prefetch_safety": 1.15,
+    "demand_timeout_ms": 120,
+    "demand_max_queue": 64
+   },
+   "t": 0.13
+  },
+  {
+   "actor": "agent",
+   "action": "tool",
+   "tool": "apply_change",
+   "args": {
+    "change_id": "chg-102a7a45"
+   },
+   "outcome": "applied",
+   "t": 0.13
+  },
+  {
+   "actor": "agent",
+   "action": "propose",
+   "change_id": "chg-b48083af",
+   "kind": "config",
+   "payload": {
+    "demand_timeout_ms": 100
+   },
+   "reason": "shorter bid deadline",
+   "t": 0.14
+  },
+  {
+   "actor": "agent",
+   "action": "tool",
+   "tool": "propose_config_change",
+   "args": {
+    "demand_timeout_ms": 100
+   },
+   "outcome": "pending",
+   "change_id": "chg-b48083af",
+   "t": 0.14
+  },
+  {
+   "actor": "human:giridhar",
+   "action": "approve",
+   "change_id": "chg-b48083af",
+   "note": "",
+   "t": 0.19
+  },
+  {
+   "actor": "agent",
+   "action": "propose",
+   "change_id": "chg-7fe72278",
+   "kind": "config",
+   "payload": {
+    "demand_max_queue": 96
+   },
+   "reason": "allow a deeper bid queue",
+   "t": 0.21
+  },
+  {
+   "actor": "agent",
+   "action": "tool",
+   "tool": "propose_config_change",
+   "args": {
+    "demand_max_queue": 96
+   },
+   "outcome": "pending",
+   "change_id": "chg-7fe72278",
+   "t": 0.21
+  },
+  {
+   "actor": "human:giridhar",
+   "action": "approve",
+   "change_id": "chg-7fe72278",
+   "note": "",
+   "t": 0.27
+  },
+  {
+   "actor": "agent",
+   "action": "apply",
+   "change_id": "chg-7fe72278",
+   "result": {
+    "version": 3,
+    "prefetch": true,
+    "prefetch_safety": 1.15,
+    "demand_timeout_ms": 120,
+    "demand_max_queue": 96
+   },
+   "t": 0.29
+  },
+  {
+   "actor": "agent",
+   "action": "tool",
+   "tool": "apply_change",
+   "args": {
+    "change_id": "chg-7fe72278"
+   },
+   "outcome": "applied",
+   "t": 0.29
+  },
+  {
+   "actor": "agent",
+   "action": "tool",
+   "tool": "apply_change",
+   "args": {
+    "change_id": "chg-b48083af"
+   },
+   "outcome": "refused",
+   "reason": "config moved",
+   "t": 0.3
+  },
+  {
+   "actor": "agent",
+   "action": "apply_failed",
+   "change_id": "chg-b48083af",
+   "result": {
+    "error": "config changed since this was proposed (v2 -> v3); propose again"
+   },
+   "t": 0.3
+  }
+ ]
+}

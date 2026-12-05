@@ -33,7 +33,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--timeline", default=os.path.join(ROOT, "results/storm4"))
     ap.add_argument("--summaries", nargs="+", default=[os.path.join(ROOT, f"results/storm{k}") for k in (3, 4, 5)])
-    ap.add_argument("--out", default=os.path.join(ROOT, "web/storm.json"))
+    ap.add_argument("--out", default=os.path.join(ROOT, "console/public/storm.json"))
     args = ap.parse_args()
 
     live = json.load(open(os.path.join(args.timeline, "live_only.json")))
