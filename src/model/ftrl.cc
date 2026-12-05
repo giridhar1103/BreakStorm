@@ -26,7 +26,7 @@ double Ftrl::weight(size_t i) const {
 }
 
 double Ftrl::predict(const uint64_t* f, int n) const {
-  double logit = 0;
+  double logit = o_.base_logit;
   for (int k = 0; k < n; ++k) logit += weight(slot(f[k]));
   logit = std::clamp(logit, -35.0, 35.0);
   return 1.0 / (1.0 + std::exp(-logit));

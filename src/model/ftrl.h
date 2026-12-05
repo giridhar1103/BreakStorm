@@ -26,6 +26,9 @@ struct FtrlOptions {
   double beta = 1.0;
   double l1 = 0.5;
   double l2 = 1.0;
+  // Starting point before anything is learned: logit(2%). An untrained model
+  // would otherwise say 50% and make every CPC bid look 25 times too valuable.
+  double base_logit = -3.9;
 };
 
 class Ftrl {
