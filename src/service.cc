@@ -508,7 +508,11 @@ void Service::write_config(std::string& b) const {
   b += ",\"prefetch_safety\":";
   json::append_number(b, safety_.load());
   b += ",\"demand_timeout_ms\":" + std::to_string(timeout_ms_.load()) +
-       ",\"demand_max_queue\":" + std::to_string(max_queue_.load()) + "}";
+       ",\"demand_max_queue\":" + std::to_string(max_queue_.load()) + ",\"auction\":";
+  b += engine_.vcg() ? "\"vcg\"" : "\"first_price\"";
+  b += ",\"bid_shading\":";
+  b += engine_.learn_shading() ? "true" : "false";
+  b += "}";
 }
 
 void Service::handle_admin_config(const http::Request& req, http::Response& resp) {
@@ -535,6 +539,14 @@ void Service::handle_admin_config(const http::Request& req, http::Response& resp
     return error_body(resp, 422, "demand_max_queue must be between 0 and 100000");
   }
   if (!pf.is_null() && !pf.is_bool()) return error_body(resp, 422, "prefetch must be true or false");
+  const auto& au = v["auction"];
+  const auto& bs = v["bid_shading"];
+  if (!au.is_null() && au.as_string() != "vcg" && au.as_string() != "first_price") {
+    return error_body(resp, 422, "auction must be vcg or first_price");
+  }
+  if (!bs.is_null() && !bs.is_bool()) return error_body(resp, 422, "bid_shading must be true or false");
+  if (!au.is_null()) engine_.set_vcg(au.as_string() == "vcg");
+  if (!bs.is_null()) engine_.set_learn_shading(bs.as_bool());
   if (!sf.is_null()) safety_.store(sf.as_number());
   if (!to.is_null()) timeout_ms_.store(static_cast<int>(to.as_int()));
   if (!mq.is_null()) max_queue_.store(static_cast<int>(mq.as_int()));
@@ -847,7 +859,11 @@ void Service::handle_campaigns(http::Response& resp) {
   const uint32_t start = engine_.flight_start();
   const double frac = start ? std::clamp(static_cast<double>(now - start) / cat.policy.flight_s, 0.0, 1.0) : 0.0;
   std::string& b = resp.body;
-  b = "{\"flight_s\":" + std::to_string(cat.policy.flight_s) + ",\"flight_frac\":";
+  b = "{\"auction\":";
+  b += engine_.vcg() ? "\"vcg\"" : "\"first_price\"";
+  b += ",\"bid_shading\":";
+  b += engine_.learn_shading() ? "true" : "false";
+  b += ",\"flight_s\":" + std::to_string(cat.policy.flight_s) + ",\"flight_frac\":";
   json::append_number(b, std::round(frac * 1000) / 1000);
   b += ",\"campaigns\":[";
   for (size_t i = 0; i < cat.campaigns.size(); ++i) {
@@ -870,6 +886,10 @@ void Service::handle_campaigns(http::Response& resp) {
     json::append_number(b, std::round(static_cast<double>(st.spent_micros) / 1e4) / 100.0);
     b += ",\"impressions\":" + std::to_string(st.impressions) + ",\"responses\":" + std::to_string(st.responses) + ",\"pace\":";
     json::append_number(b, std::round(st.pace * 1000) / 1000);
+    b += ",\"shade\":";
+    json::append_number(b, std::round(engine_.shade(static_cast<uint32_t>(i)) * 100) / 100);
+    b += ",\"surplus\":";
+    json::append_number(b, std::round(static_cast<double>(engine_.surplus_micros(static_cast<uint32_t>(i))) / 1e4) / 100.0);
     b += ",\"cap\":" + std::to_string(c.cap_max) + ",\"cap_window_s\":" + std::to_string(c.cap_window_s);
     b += ",\"targets\":[";
     bool f = true;
