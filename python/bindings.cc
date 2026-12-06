@@ -50,6 +50,7 @@ py::dict decision_dict(const Catalog& cat, const Decision& d) {
     x["seq"] = s.sequence;
     x["duration"] = s.duration_s;
     x["cpm"] = static_cast<double>(s.price_micros) / 1000.0;
+    x["value_cpm"] = static_cast<double>(s.value_micros) / 1000.0;
     switch (s.source) {
       case SlotSource::Direct: {
         const Creative& cr = cat.creatives[s.creative];
@@ -57,6 +58,7 @@ py::dict decision_dict(const Catalog& cat, const Decision& d) {
         x["source"] = "direct";
         x["creative"] = cr.id;
         x["campaign"] = c.id;
+        x["campaign_index"] = cr.campaign;
         x["category"] = cat.categories[c.category];
         break;
       }
@@ -129,15 +131,34 @@ PYBIND11_MODULE(_breakstorm, m) {
       .def_property_readonly("categories", [](const Catalog& c) { return c.categories; })
       .def_property_readonly("segments", [](const Catalog& c) { return c.segment_names; })
       .def_property_readonly("n_campaigns", [](const Catalog& c) { return c.campaigns.size(); })
-      .def_property_readonly("n_creatives", [](const Catalog& c) { return c.creatives.size(); });
+      .def_property_readonly("n_creatives", [](const Catalog& c) { return c.creatives.size(); })
+      .def_property_readonly("campaigns", [](const Catalog& c) {
+        py::list out;
+        for (size_t i = 0; i < c.campaigns.size(); ++i) {
+          const Campaign& k = c.campaigns[i];
+          py::dict d;
+          d["index"] = i;
+          d["id"] = k.id;
+          d["bid_type"] = bid_type_name(k.bid_type);
+          d["bid"] = k.bid;
+          d["category"] = c.categories[k.category];
+          out.append(d);
+        }
+        return out;
+      });
 
   py::class_<Engine>(m, "Engine")
-      .def(py::init([](std::shared_ptr<Catalog> cat, size_t freq_capacity) {
+      .def(py::init([](std::shared_ptr<Catalog> cat, size_t freq_capacity, bool vcg) {
              EngineOptions o;
              o.freq_capacity = freq_capacity;
+             o.vcg = vcg;
              return std::make_unique<Engine>(cat, o);
            }),
-           py::arg("catalog"), py::arg("freq_capacity") = 200000, py::keep_alive<1, 2>())
+           py::arg("catalog"), py::arg("freq_capacity") = 200000, py::arg("vcg") = true, py::keep_alive<1, 2>(),
+           "vcg=False runs a first-price auction: auction winners pay what they bid.")
+      .def("set_shade", [](Engine& e, uint32_t campaign, float s) { e.set_shade(campaign, s); }, py::arg("campaign"),
+           py::arg("shade"), "Share of its value campaign (by index) bids. 1.0 is truthful.")
+      .def("shade", [](const Engine& e, uint32_t campaign) { return e.shade(campaign); })
       .def(
           "decide",
           [](Engine& e, const std::string& household, const std::vector<std::string>& segments, uint32_t metro,
