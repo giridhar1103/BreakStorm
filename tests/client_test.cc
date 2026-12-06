@@ -1,4 +1,5 @@
 #include <atomic>
+#include <cstdio>
 #include <chrono>
 #include <future>
 #include <memory>
@@ -47,12 +48,18 @@ struct Host {
     s->stop();
     s->wait();
   }
-  // Runs fn on the host loop and waits for it to report a value.
+  // Runs fn on the host loop and waits for it to report a value. Gives up
+  // after 10 s and returns T{} so a broken test fails instead of hanging.
   template <typename T, typename F>
   T run(F fn) {
-    std::promise<T> p;
-    auto fut = p.get_future();
-    s->loop(0).post([&] { fn(p); });
+    auto p = std::make_shared<std::promise<T>>();
+    auto fut = p->get_future();
+    s->loop(0).post([p, fn]() mutable { fn(*p); });
+    if (fut.wait_for(std::chrono::seconds(10)) != std::future_status::ready) {
+      std::fprintf(stderr, "  host.run timed out\n");
+      ++::bst::failures();
+      return T{};
+    }
     return fut.get();
   }
 };
@@ -65,11 +72,12 @@ TEST(client_round_trip_and_reuse) {
   std::shared_ptr<Upstream> client;
   int ok = host.run<int>([&](std::promise<int>& p) {
     client = std::make_shared<Upstream>(*Loop::current(), UpstreamOptions{"127.0.0.1", up->port(), 4});
-    auto count = std::make_shared<int>(0);
+    auto good = std::make_shared<int>(0);
+    auto done = std::make_shared<int>(0);
     for (int i = 0; i < 10; ++i) {
-      client->post("/echo", "hi" + std::to_string(i), 1'000'000'000, [&p, count, i](UpstreamResult r) {
-        if (r.status == 200 && r.body == "hi" + std::to_string(i)) ++*count;
-        if (*count == 10) p.set_value(10);
+      client->post("/echo", "hi" + std::to_string(i), 1'000'000'000, [&p, good, done, i](UpstreamResult r) {
+        if (r.status == 200 && r.body == "hi" + std::to_string(i)) ++*good;
+        if (++*done == 10) p.set_value(*good);  // resolve on the last reply, good or bad
       });
     }
   });
@@ -113,16 +121,18 @@ TEST(client_queue_wait_counts_toward_deadline) {
   std::shared_ptr<Upstream> client;
   // One connection: the second /slow request waits ~40ms in the queue and
   // has only a 60ms budget, so it times out before its own 40ms service.
+  // Resolve once both callbacks have run, whatever they saw, then assert.
   int both = host.run<int>([&](std::promise<int>& p) {
     client = std::make_shared<Upstream>(*Loop::current(), UpstreamOptions{"127.0.0.1", up->port(), 1});
     auto state = std::make_shared<int>(0);
-    client->post("/slow", "{}", 500'000'000, [&p, state](UpstreamResult r) {
+    auto done = std::make_shared<int>(0);
+    client->post("/slow", "{}", 500'000'000, [&p, state, done](UpstreamResult r) {
       if (r.status == 200) *state |= 1;
-      if (*state == 3) p.set_value(3);
+      if (++*done == 2) p.set_value(*state);
     });
-    client->post("/slow", "{}", 60'000'000, [&p, state](UpstreamResult r) {
+    client->post("/slow", "{}", 60'000'000, [&p, state, done](UpstreamResult r) {
       if (r.timed_out) *state |= 2;
-      if (*state == 3) p.set_value(3);
+      if (++*done == 2) p.set_value(*state);
     });
   });
   CHECK_EQ(both, 3);
