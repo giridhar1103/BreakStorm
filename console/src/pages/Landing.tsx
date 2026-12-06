@@ -50,6 +50,7 @@ function TopNav() {
           <a href="#builder" onClick={(e) => scrollTo(e, "builder")} className="hover:text-ink">Builder</a>
         </nav>
         <div className="ml-auto flex items-center gap-2">
+          <a href="https://giriworks.com" className="hidden rounded-lg px-2.5 py-1.5 text-[13px] text-muted hover:text-ink sm:inline-flex">Portfolio</a>
           <a href="https://github.com/giridhar1103/BreakStorm" target="_blank" rel="noreferrer" aria-label="Source on GitHub" className="rounded-lg p-2 text-muted hover:text-ink"><Github className="h-4 w-4" /></a>
           <a href="#/overview" className="inline-flex items-center gap-1.5 rounded-lg bg-white px-3 py-1.5 text-[13px] font-medium text-bg hover:bg-white/90">Open console <ArrowRight className="h-3.5 w-3.5" /></a>
         </div>
