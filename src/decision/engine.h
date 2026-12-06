@@ -15,6 +15,7 @@
 //   6. fill leftover seconds with house spots; what still remains is slate
 #pragma once
 
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <memory>
@@ -187,7 +188,15 @@ class Engine {
   const Ftrl& model() const { return model_; }
   Ftrl& model() { return model_; }
   EngineStats& stats() { return stats_; }
-  bool vcg() const { return opts_.vcg; }
+  // Auction format, switchable while serving: VCG (second price) or first price.
+  bool vcg() const { return vcg_.load(std::memory_order_relaxed); }
+  void set_vcg(bool on) { vcg_.store(on, std::memory_order_relaxed); }
+  // Online bid shading: each auction campaign learns how much of its value to bid
+  // (an epsilon-greedy bandit over a few levels, scored by realized surplus).
+  // Only useful under first price; under VCG truthful bidding is already optimal.
+  bool learn_shading() const { return learn_shading_.load(std::memory_order_relaxed); }
+  void set_learn_shading(bool on) { learn_shading_.store(on, std::memory_order_relaxed); }
+  int64_t surplus_micros(uint32_t campaign) const { return surplus_[campaign].load(std::memory_order_relaxed); }
 
   int64_t spent_micros(uint32_t campaign) const { return spent_[campaign].load(std::memory_order_relaxed); }
   CampaignStats campaign_stats(uint32_t campaign) const;
@@ -236,6 +245,18 @@ class Engine {
   std::unique_ptr<std::atomic<int64_t>[]> spent_;
   std::unique_ptr<std::atomic<float>[]> pace_;
   std::unique_ptr<std::atomic<float>[]> shade_;
+  std::unique_ptr<std::atomic<int64_t>[]> surplus_;  // value minus price, this flight
+  std::atomic<bool> vcg_{true};
+  std::atomic<bool> learn_shading_{false};
+  // Shading learner state, touched only by tick().
+  static constexpr int kShadeArms = 7;
+  std::vector<std::array<double, kShadeArms>> shade_q_;
+  std::vector<std::array<uint32_t, kShadeArms>> shade_pulls_;
+  std::vector<int> shade_arm_;
+  std::vector<int64_t> shade_last_surplus_;
+  uint32_t shade_epoch_start_ = 0;
+  uint64_t shade_rng_ = 0x9E3779B97F4A7C15ull;
+  void learn_shades(uint32_t now);
   std::unique_ptr<std::atomic<uint64_t>[]> impressions_;  // this flight
   std::unique_ptr<std::atomic<uint64_t>[]> responses_;    // this flight
   std::atomic<uint32_t> flight_start_{0};

@@ -176,6 +176,8 @@ void Engine::tick(uint32_t now) {
       impressions_[i].store(0, std::memory_order_relaxed);
       responses_[i].store(0, std::memory_order_relaxed);
       spent_[i].store(0, std::memory_order_relaxed);
+      surplus_[i].store(0, std::memory_order_relaxed);
+      if (i < shade_last_surplus_.size()) shade_last_surplus_[i] = 0;
       last_spent_[i] = 0;
       if (!cat.campaigns[i].auctioned()) continue;
       pace_[i].store(1.0f, std::memory_order_relaxed);
@@ -183,6 +185,7 @@ void Engine::tick(uint32_t now) {
     }
     flights_.fetch_add(1, std::memory_order_relaxed);
   }
+  learn_shades(now);
   const double dt = std::max<double>(1.0, static_cast<double>(now - last_tick_));
   last_tick_ = now;
   const double end = static_cast<double>(start) + cat.policy.flight_s;
@@ -201,6 +204,65 @@ void Engine::tick(uint32_t now) {
     step = std::clamp(step, 0.8, 1.25);
     const double next = std::clamp(pace_[i].load(std::memory_order_relaxed) * step, 0.02, 1.0);
     pace_[i].store(static_cast<float>(next), std::memory_order_relaxed);
+  }
+}
+
+void Engine::learn_shades(uint32_t now) {
+  // Every epoch, score each auction campaign's current shading level by the
+  // surplus it earned, then pick the next level: mostly the best so far,
+  // sometimes a random one. Untried levels go first.
+  static constexpr float kLevels[kShadeArms] = {0.4f, 0.5f, 0.6f, 0.7f, 0.8f, 0.9f, 1.0f};
+  constexpr uint32_t kEpochS = 10;
+  constexpr double kExplore = 0.1;
+  const Catalog& cat = *catalog_;
+  const size_t n = cat.campaigns.size();
+  const bool on = learn_shading() && !vcg();
+  if (shade_q_.size() != n) {
+    shade_q_.assign(n, {});
+    shade_pulls_.assign(n, {});
+    shade_arm_.assign(n, kShadeArms - 1);
+    shade_last_surplus_.assign(n, 0);
+    shade_epoch_start_ = now;
+  }
+  if (!on) {
+    for (size_t i = 0; i < n; ++i) {
+      if (shade_[i].load(std::memory_order_relaxed) != 1.0f) shade_[i].store(1.0f, std::memory_order_relaxed);
+    }
+    shade_epoch_start_ = now;
+    return;
+  }
+  if (now - shade_epoch_start_ < kEpochS) return;
+  shade_epoch_start_ = now;
+  auto next_rand = [this]() {
+    shade_rng_ ^= shade_rng_ << 13;
+    shade_rng_ ^= shade_rng_ >> 7;
+    shade_rng_ ^= shade_rng_ << 17;
+    return static_cast<double>(shade_rng_ >> 11) / 9007199254740992.0;
+  };
+  for (size_t i = 0; i < n; ++i) {
+    if (!cat.campaigns[i].auctioned()) continue;
+    const int64_t total = surplus_[i].load(std::memory_order_relaxed);
+    const double reward = static_cast<double>(total - shade_last_surplus_[i]);
+    shade_last_surplus_[i] = total;
+    const int a = shade_arm_[i];
+    shade_pulls_[i][a] += 1;
+    shade_q_[i][a] += (reward - shade_q_[i][a]) / shade_pulls_[i][a];
+    int next = -1;
+    for (int k = 0; k < kShadeArms && next < 0; ++k) {
+      if (shade_pulls_[i][k] == 0) next = k;
+    }
+    if (next < 0) {
+      if (next_rand() < kExplore) {
+        next = static_cast<int>(next_rand() * kShadeArms) % kShadeArms;
+      } else {
+        next = 0;
+        for (int k = 1; k < kShadeArms; ++k) {
+          if (shade_q_[i][k] > shade_q_[i][next]) next = k;
+        }
+      }
+    }
+    shade_arm_[i] = next;
+    shade_[i].store(kLevels[next], std::memory_order_relaxed);
   }
 }
 

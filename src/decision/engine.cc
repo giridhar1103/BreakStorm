@@ -71,15 +71,18 @@ Engine::Engine(std::shared_ptr<const Catalog> catalog, EngineOptions opts)
       spent_(new std::atomic<int64_t>[catalog_->campaigns.size()]),
       pace_(new std::atomic<float>[catalog_->campaigns.size()]),
       shade_(new std::atomic<float>[catalog_->campaigns.size()]),
+      surplus_(new std::atomic<int64_t>[catalog_->campaigns.size()]),
       impressions_(new std::atomic<uint64_t>[catalog_->campaigns.size()]),
       responses_(new std::atomic<uint64_t>[catalog_->campaigns.size()]),
       house_(house_durations(*catalog_), catalog_->policy.max_pod_s),
       model_(opts.model) {
+  vcg_.store(opts.vcg, std::memory_order_relaxed);
   const Catalog& cat = *catalog_;
   for (size_t i = 0; i < cat.campaigns.size(); ++i) {
     spent_[i].store(0, std::memory_order_relaxed);
     pace_[i].store(1.0f, std::memory_order_relaxed);
     shade_[i].store(1.0f, std::memory_order_relaxed);
+    surplus_[i].store(0, std::memory_order_relaxed);
     impressions_[i].store(0, std::memory_order_relaxed);
     responses_[i].store(0, std::memory_order_relaxed);
   }
@@ -246,7 +249,7 @@ Decision Engine::decide_impl(const PodRequest& req, uint32_t now, bool commit, E
         const BucketItem& it = bucket_items_[i];
         const HotCampaign& h = hot_[it.campaign];
         if (!ex) {
-          if (h.upper_micros <= (opts_.vcg ? second_value : best_value)) break;
+          if (h.upper_micros <= (vcg_.load(std::memory_order_relaxed) ? second_value : best_value)) break;
           if (static_cast<double>(h.upper_micros) < floor_micros) break;
         }
         ++scanned;
@@ -358,7 +361,7 @@ Decision Engine::decide_impl(const PodRequest& req, uint32_t now, bool commit, E
   for (size_t k = 0; k < plan.chosen.size(); ++k) {
     const Candidate& w = s.cands[static_cast<size_t>(plan.chosen[k])];
     const HotCampaign& h = hot_[w.campaign];
-    if (h.bid_type == BidType::Fixed || !opts_.vcg) {
+    if (h.bid_type == BidType::Fixed || !vcg_.load(std::memory_order_relaxed)) {
       price[k] = w.price_micros;
       continue;
     }
@@ -407,6 +410,14 @@ Decision Engine::decide_impl(const PodRequest& req, uint32_t now, bool commit, E
     slot.value_micros = c.price_micros;
     slot.price_micros = price[k];
     slot.response = s.resp[idx];
+    if (commit && slot.bid_type != BidType::Fixed) {
+      // What the impression was really worth to the advertiser: the bid before
+      // pacing and shading scaled it down.
+      const double scale = static_cast<double>(pace_[c.campaign].load(std::memory_order_relaxed)) *
+                           shade_[c.campaign].load(std::memory_order_relaxed);
+      const int64_t worth = scale > 0 ? static_cast<int64_t>(static_cast<double>(c.price_micros) / scale) : c.price_micros;
+      surplus_[c.campaign].fetch_add(worth - price[k], std::memory_order_relaxed);
+    }
     slot.exposures = s.seen[c.campaign];
     slot.category = c.category;
     d.slots.push_back(slot);
