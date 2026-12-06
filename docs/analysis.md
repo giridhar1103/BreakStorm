@@ -117,6 +117,44 @@ mostly moves the work of pricing from the exchange to the bidders. The cost
 here was a little allocative efficiency, because bidders who shade by
 different amounts sometimes reorder who wins.
 
+## Linear or deep?
+
+![calibration](figures/ranking_calibration.png)
+
+`python/analysis/ranking_models.py` draws 400,000 training and 100,000 test
+impressions from the simulated world and compares the production model with
+a deep one:
+
+- **FTRL**: the production FTRL-Proximal model over hashed feature crosses,
+  one online pass, exactly as it learns while serving.
+- **DCN-v2**: a deep and cross network in PyTorch (field embeddings, a bag of
+  segment embeddings, two full-rank cross layers, a 64-32 MLP), trained with
+  Adam and early stopping on a 10% validation split.
+
+| Model | AUC | Normalized entropy | Calibration error | Corr. with true rate | Offline A/B, % of oracle value |
+|-------|----:|-------------------:|------------------:|---------------------:|-------------------------------:|
+| Oracle (true rates) | 0.768 | 0.898 | 0.0006 | 1.000 | 100% |
+| FTRL | 0.746 | 0.917 | 0.0016 | 0.879 | 94.4% |
+| FTRL + DCN, averaged in logit space | 0.738 | 0.923 | 0.0012 | 0.821 | 90.6% |
+| DCN-v2 | 0.718 | 0.938 | 0.0013 | 0.700 | 82.1% |
+| Random choice | | | | | 26.3% |
+
+The offline A/B runs the same 20,000 single-slot auctions (15 random CPC and
+CPA bidders each) with each model ranking by bid x predicted response, and
+scores every choice with the true response rate, which the simulation knows.
+
+The linear model won, and trained 27 times faster (0.6 s against 16 s). The
+reason is the data: the world is built from additive effects over the same
+crosses FTRL is given, so a linear model with the right crosses is close to
+the true model, and there are only about 10,000 positive outcomes for a
+network to learn embeddings from. A larger network (16 dimensions, six
+epochs) overfit badly, with normalized entropy above 1, worse than always
+predicting the average; early stopping at epoch 4 was the fix. The deep
+model's calibration was slightly better, but ranking is what moves auction
+value. With unknown or higher-order interactions and far more data, the
+result would likely flip; this is the case for keeping a strong crossed
+linear baseline and making a deep model earn its place.
+
 ## Limits
 
 - The prefetch bidder is a capacity model, not a market: no price response

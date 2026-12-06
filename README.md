@@ -18,6 +18,7 @@ operate it without ever changing production on its own.
 | Auction | CPM, CPC and target CPA bids, VCG prices | matches textbook VCG on every case in a randomized test |
 | Prefetch | Buys demand ahead of a break from live viewer counts | paid fill during a break storm 20% to 86% |
 | Pacing | Spend-rate throttle per campaign | no campaign stuck at the floor; overspenders throttled within seconds |
+| Ranking models | Production FTRL against a DCN-v2 network, offline A/B with ground truth | FTRL kept 94.4% of oracle value against 82.1% for the tuned DCN, and trains 27x faster |
 | Auction formats | VCG or first price, switchable while serving, with per-campaign bid shading learned online | naive first price overcharges by 81%; learned shading lands within 3% of VCG revenue |
 | Agent ops | MCP server with human approval, guardrails, audit log | end to end tests over a real MCP session |
 
@@ -175,6 +176,9 @@ Python), used to simulate whole games on the real decision code.
   bidding live only needed about 400,000 to match it.
 - With short bidder capacity, fill stops improving at a buying margin of
   about 1.1 to 1.2 while unused bundles keep growing.
+- A fair bake-off between the production FTRL model and a DCN-v2 network
+  (PyTorch, early stopping) kept the linear model: 94.4% of oracle auction
+  value against 82.1%, on the same 20,000 auctions scored with true rates.
 - Under first price, bidders who keep bidding full value pay 81% more than
   under VCG. Bidders that learn to shade with a simple bandit settle near half
   their value and bring revenue back within 3% of VCG, at a cost of about 2%
