@@ -14,11 +14,36 @@
 #include "decision/request.h"
 #include "decision/vast.h"
 #include "json/json.h"
+#include "model/features.h"
+#include "model/ftrl.h"
+#include "sim/world.h"
 
 namespace py = pybind11;
 using namespace bs;
 
 namespace {
+
+SegMask mask_of(const Catalog& cat, const std::vector<std::string>& segments) {
+  SegMask m;
+  for (const auto& s : segments) {
+    int bit = cat.segment_bit(s);
+    if (bit >= 0) m.set(bit);
+  }
+  return m;
+}
+
+// The production model and feature hashing, trainable from Python.
+struct FtrlModel {
+  std::shared_ptr<Catalog> cat;
+  Ftrl model;
+  FtrlModel(std::shared_ptr<Catalog> c, int bits) : cat(std::move(c)), model([bits] { FtrlOptions o; o.bits = bits; return o; }()) {}
+  int features(const std::vector<std::string>& segments, uint32_t metro, int daypart, bool live, uint32_t campaign,
+               uint32_t creative, int exposures, int position, uint64_t* f) const {
+    SegMask m = mask_of(*cat, segments);
+    FeatureContext ctx{&m, metro, daypart, live};
+    return extract_features(ctx, *cat, campaign, creative, exposures, position, f);
+  }
+};
 
 PodRequest make_request(const Catalog& cat, const std::string& household, const std::vector<std::string>& segments,
                         uint32_t metro, int pod_s, int max_slots, const std::vector<int>& rqddurs,
@@ -142,6 +167,9 @@ PYBIND11_MODULE(_breakstorm, m) {
           d["bid_type"] = bid_type_name(k.bid_type);
           d["bid"] = k.bid;
           d["category"] = c.categories[k.category];
+          d["category_index"] = k.category;
+          d["advertiser"] = k.advertiser;
+          d["creatives"] = k.creatives;
           out.append(d);
         }
         return out;
@@ -191,6 +219,45 @@ PYBIND11_MODULE(_breakstorm, m) {
         if (idx < 0) throw py::key_error(campaign);
         return static_cast<double>(e.spent_micros(static_cast<uint32_t>(idx))) / 1e6;
       });
+
+  py::class_<World>(m, "World")
+      .def(py::init([](std::shared_ptr<Catalog> cat, uint64_t seed) { return std::make_unique<World>(*cat, seed); }),
+           py::arg("catalog"), py::arg("seed") = 7, py::keep_alive<1, 2>())
+      .def(
+          "response_rate",
+          [](const World& w, std::shared_ptr<Catalog> cat, const std::vector<std::string>& segments, uint32_t metro,
+             int daypart, bool live, uint32_t campaign, uint32_t creative, int exposures, int position) {
+            return w.response_rate(mask_of(*cat, segments), metro, daypart, live, campaign, creative, exposures, position);
+          },
+          py::arg("catalog"), py::arg("segments"), py::arg("metro"), py::arg("daypart"), py::arg("live"), py::arg("campaign"),
+          py::arg("creative"), py::arg("exposures") = 0, py::arg("position") = 1,
+          "The hidden true response rate the models are trying to learn.");
+
+  py::class_<FtrlModel>(m, "FtrlModel")
+      .def(py::init<std::shared_ptr<Catalog>, int>(), py::arg("catalog"), py::arg("bits") = 20)
+      .def(
+          "predict",
+          [](const FtrlModel& fm, const std::vector<std::string>& segments, uint32_t metro, int daypart, bool live,
+             uint32_t campaign, uint32_t creative, int exposures, int position) {
+            uint64_t f[kMaxFeatures];
+            int n = fm.features(segments, metro, daypart, live, campaign, creative, exposures, position, f);
+            return fm.model.predict(f, n);
+          },
+          py::arg("segments"), py::arg("metro"), py::arg("daypart"), py::arg("live"), py::arg("campaign"),
+          py::arg("creative"), py::arg("exposures") = 0, py::arg("position") = 1)
+      .def(
+          "update",
+          [](FtrlModel& fm, const std::vector<std::string>& segments, uint32_t metro, int daypart, bool live,
+             uint32_t campaign, uint32_t creative, int exposures, int position, int label) {
+            uint64_t f[kMaxFeatures];
+            int n = fm.features(segments, metro, daypart, live, campaign, creative, exposures, position, f);
+            double p = fm.model.predict(f, n);
+            fm.model.update(f, n, p, label);
+            return p;
+          },
+          py::arg("segments"), py::arg("metro"), py::arg("daypart"), py::arg("live"), py::arg("campaign"),
+          py::arg("creative"), py::arg("exposures"), py::arg("position"), py::arg("label"),
+          "One online step; returns the prediction made before the update.");
 
   m.def(
       "solve_pod",

@@ -73,3 +73,19 @@ def test_programmatic_bids_fill_the_gap():
     d = eng.decide(bids=bids, **kw)
     assert d["programmatic_s"] == 60  # one qsr only, plus telecom
     assert d["paid_s"] == 60
+
+
+def test_world_and_ftrl_model_bindings():
+    from breakstorm import FtrlModel, World
+    cat = Catalog.from_file(CATALOG)
+    world = World(cat, 7)
+    model = FtrlModel(cat)
+    c = cat.campaigns[10]
+    args = (["gamer"], 501, 2, False, c["index"], c["creatives"][0])
+    truth = world.response_rate(cat, *args)
+    assert 0 < truth < 0.5
+    before = model.predict(*args)
+    assert abs(before - 0.0198) < 0.002  # the 2% prior
+    for _ in range(300):
+        model.update(*args, 0, 1, 1)  # always responds
+    assert model.predict(*args) > before

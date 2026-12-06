@@ -9,6 +9,6 @@ Build the extension first:
     cmake -S . -B build-py -G Ninja -DBS_PYTHON=ON -Dpybind11_DIR=$(venv/bin/python -m pybind11 --cmakedir)
     ninja -C build-py _breakstorm
 """
-from ._breakstorm import Catalog, Engine, solve_pod
+from ._breakstorm import Catalog, Engine, FtrlModel, World, solve_pod
 
-__all__ = ["Catalog", "Engine", "solve_pod"]
+__all__ = ["Catalog", "Engine", "FtrlModel", "World", "solve_pod"]
