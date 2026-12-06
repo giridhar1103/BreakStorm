@@ -160,7 +160,15 @@ bool Service::serve_static(std::string_view path, http::Response& resp) const {
   if (it == web_.end()) return false;
   resp.content_type = it->second.first;
   resp.body = it->second.second;
-  resp.headers.emplace_back("Cache-Control", "public, max-age=300");
+  // Build output carries a content hash in its name, so it can be cached for good.
+  // The page itself must be revalidated so a new deploy shows up right away.
+  if (name.substr(0, 8) == "console-") {
+    resp.headers.emplace_back("Cache-Control", "public, max-age=31536000, immutable");
+  } else if (name == "index.html") {
+    resp.headers.emplace_back("Cache-Control", "no-cache");
+  } else {
+    resp.headers.emplace_back("Cache-Control", "public, max-age=300");
+  }
   return true;
 }
 
