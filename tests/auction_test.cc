@@ -294,3 +294,44 @@ TEST(ftrl_checkpoint_round_trips) {
   CHECK(!c.load(path));  // a table of a different size is refused
   std::remove(path.c_str());
 }
+
+TEST(first_price_bidders_learn_to_shade_online) {
+  std::string j = R"({"version":"t","policy":{"creative_cooldown_s":0},
+    "advertisers":[{"id":"a","category":"auto"},{"id":"b","category":"auto"},{"id":"c","category":"auto"},{"id":"d","category":"auto"}],
+    "campaigns":[
+      {"id":"w","advertiser":"a","bid_type":"cpm","cpm":60,"creatives":[{"id":"w1","duration":30}]},
+      {"id":"x","advertiser":"b","bid_type":"cpm","cpm":50,"creatives":[{"id":"x1","duration":30}]},
+      {"id":"y","advertiser":"c","bid_type":"cpm","cpm":40,"creatives":[{"id":"y1","duration":30}]},
+      {"id":"z","advertiser":"d","bid_type":"cpm","cpm":30,"creatives":[{"id":"z1","duration":30}]}],
+    "house":[]})";
+  std::string err;
+  auto cat = bs::Catalog::load_json(j, &err);
+  bs::EngineOptions o;
+  o.vcg = false;
+  bs::Engine eng(cat, o);
+  eng.set_learn_shading(true);
+  bs::PodRequest r;
+  r.request_id = "t";
+  r.pod_dur_s = 30;
+  r.max_slots = 1;
+  uint32_t now = 100000;
+  int64_t revenue_late = 0;
+  for (int sec = 0; sec < 900; ++sec, ++now) {
+    for (int k = 0; k < 20; ++k) {
+      auto d = eng.decide(r, now);
+      if (sec >= 840) revenue_late += d.revenue_micros;
+    }
+    eng.tick(now);
+  }
+  // Naive first price: the 60 CPM bidder wins every break at its full bid.
+  const int64_t revenue_naive = 60LL * 20 * 60000;
+  float mean = 0;
+  for (uint32_t c = 0; c < 4; ++c) mean += eng.shade(c);
+  mean /= 4;
+  CHECK(mean < 0.95f);                    // they learned to bid below value
+  CHECK(eng.surplus_micros(0) > 0);       // and the strongest bidder keeps some of its value
+  CHECK(revenue_late < revenue_naive);    // which is revenue the exchange no longer captures
+  eng.set_vcg(true);                      // under VCG truthful bidding is optimal again
+  eng.tick(now + 1);
+  for (uint32_t c = 0; c < 4; ++c) CHECK_EQ(eng.shade(c), 1.0f);
+}
