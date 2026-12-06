@@ -168,6 +168,14 @@ class Engine {
   void tick(uint32_t now_unix);
   std::vector<PacingRow> pacing(uint32_t now_unix) const;
   float pace(uint32_t campaign) const { return pace_[campaign].load(std::memory_order_relaxed); }
+  // Bid shading: the share of its value an auction campaign actually bids.
+  // 1.0 (the default) is truthful, which is optimal under VCG. Under first
+  // price a bidder pays what it bids, so it gains by shading below 1.
+  void set_shade(uint32_t campaign, float s) {
+    // Never above 1: values must stay under each campaign's ceiling for exact pruning.
+    shade_[campaign].store(s < 0.01f ? 0.01f : (s > 1.0f ? 1.0f : s), std::memory_order_relaxed);
+  }
+  float shade(uint32_t campaign) const { return shade_[campaign].load(std::memory_order_relaxed); }
   uint32_t flights_completed() const { return flights_.load(std::memory_order_relaxed); }
   uint32_t flight_start() const { return flight_start_.load(std::memory_order_relaxed); }
 
@@ -227,6 +235,7 @@ class Engine {
   FreqStore freq_;
   std::unique_ptr<std::atomic<int64_t>[]> spent_;
   std::unique_ptr<std::atomic<float>[]> pace_;
+  std::unique_ptr<std::atomic<float>[]> shade_;
   std::unique_ptr<std::atomic<uint64_t>[]> impressions_;  // this flight
   std::unique_ptr<std::atomic<uint64_t>[]> responses_;    // this flight
   std::atomic<uint32_t> flight_start_{0};

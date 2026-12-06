@@ -70,6 +70,7 @@ Engine::Engine(std::shared_ptr<const Catalog> catalog, EngineOptions opts)
       freq_(opts.freq_capacity, longest_window(*catalog_)),
       spent_(new std::atomic<int64_t>[catalog_->campaigns.size()]),
       pace_(new std::atomic<float>[catalog_->campaigns.size()]),
+      shade_(new std::atomic<float>[catalog_->campaigns.size()]),
       impressions_(new std::atomic<uint64_t>[catalog_->campaigns.size()]),
       responses_(new std::atomic<uint64_t>[catalog_->campaigns.size()]),
       house_(house_durations(*catalog_), catalog_->policy.max_pod_s),
@@ -78,6 +79,7 @@ Engine::Engine(std::shared_ptr<const Catalog> catalog, EngineOptions opts)
   for (size_t i = 0; i < cat.campaigns.size(); ++i) {
     spent_[i].store(0, std::memory_order_relaxed);
     pace_[i].store(1.0f, std::memory_order_relaxed);
+    shade_[i].store(1.0f, std::memory_order_relaxed);
     impressions_[i].store(0, std::memory_order_relaxed);
     responses_[i].store(0, std::memory_order_relaxed);
   }
@@ -277,7 +279,9 @@ Decision Engine::decide_impl(const PodRequest& req, uint32_t now, bool commit, E
         }
 
         // Value per impression, in micro-USD.
-        const float pace = pace_[it.campaign].load(std::memory_order_relaxed);
+        // Pacing and bid shading both scale what an auction campaign bids.
+        const float pace = pace_[it.campaign].load(std::memory_order_relaxed) *
+                           (h.bid_type == BidType::Fixed ? 1.0f : shade_[it.campaign].load(std::memory_order_relaxed));
         double resp = 0;
         int64_t value = 0;
         switch (h.bid_type) {
