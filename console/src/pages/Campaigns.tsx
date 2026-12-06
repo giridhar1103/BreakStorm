@@ -90,6 +90,15 @@ export default function Campaigns() {
         <Kpi label="At or under target" value={perf.length ? `${underTarget} / ${perf.length}` : "..."} hint="CPC and CPA campaigns" tone="violet" />
       </div>
 
+      {data && (
+        <div className="mt-3 flex flex-wrap items-center gap-2 text-xs text-muted">
+          <span>Auction:</span>
+          <Badge tone={data.auction === "vcg" ? "accent" : "warn"}>{data.auction === "vcg" ? "second price (VCG)" : "first price"}</Badge>
+          {data.auction === "first_price" && <Badge tone={data.bid_shading ? "good" : "muted"}>{data.bid_shading ? "bidders learn to shade" : "bidders bid full value"}</Badge>}
+          <Hint>Under VCG every winner pays the value it displaced, so bidding true value is best. Under first price a winner pays its own bid; when shading is on, each campaign runs a small bandit that learns what share of its value to bid. The format can be switched while serving, through an approved change in Agent ops.</Hint>
+        </div>
+      )}
+
       <div className="mt-3 rounded-2xl border border-line bg-panel px-4 py-3">
         <div className="mb-1.5 flex flex-wrap justify-between gap-2 text-xs">
           <span className="text-muted">Today <span className="text-faint">(a day is compressed to {Math.round((data?.flight_s ?? 3600) / 60)} minutes in this demo; budgets reset when it ends)</span></span>
@@ -174,6 +183,7 @@ export default function Campaigns() {
                       <td className="py-2.5 pr-3">
                         <Badge tone={st.tone}>{st.label}</Badge>
                         {c.bid_type !== "fixed" && c.budget > 0 && <div className="num mt-1 text-[10px] text-faint">bidding at {(c.pace * 100).toFixed(0)}%</div>}
+                        {c.bid_type !== "fixed" && data?.auction === "first_price" && c.shade < 1 && <div className="num text-[10px] text-warn">shading to {(c.shade * 100).toFixed(0)}% of value</div>}
                       </td>
                     </tr>
                   );
@@ -256,6 +266,12 @@ function Drawer({ c, frac, spend, onClose }: { c: CampaignRow; frac: number; spe
           {spend.length > 2 && <div className="mt-3"><Sparkline values={spend} color="var(--accent)" w={360} h={48} /></div>}
           <div className="mt-1 text-[10px] text-faint">spend while this page has been open</div>
         </div>
+
+        {c.bid_type !== "fixed" && c.shade < 1 && (
+          <div className="mt-4 rounded-xl border border-warn/30 bg-warn/[0.06] p-3 text-xs leading-relaxed text-muted">
+            First-price auction: this campaign has learned to bid <span className="num text-ink">{(c.shade * 100).toFixed(0)}%</span> of its value, keeping <span className="num text-good">{fmt.usd(c.surplus)}</span> of value today that a full bid would have handed over.
+          </div>
+        )}
 
         <div className="mt-6 space-y-3 text-xs">
           <div className="text-[11px] uppercase tracking-[0.08em] text-faint">Targeting</div>
