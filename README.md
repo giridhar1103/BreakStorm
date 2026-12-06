@@ -18,7 +18,7 @@ operate it without ever changing production on its own.
 | Auction | CPM, CPC and target CPA bids, VCG prices | matches textbook VCG on every case in a randomized test |
 | Prefetch | Buys demand ahead of a break from live viewer counts | paid fill during a break storm 20% to 86% |
 | Pacing | Spend-rate throttle per campaign | no campaign stuck at the floor; overspenders throttled within seconds |
-| Auction formats | VCG against first price with bandit bid shading | naive first price overcharges by 81%; learned shading lands within 3% of VCG revenue |
+| Auction formats | VCG or first price, switchable while serving, with per-campaign bid shading learned online | naive first price overcharges by 81%; learned shading lands within 3% of VCG revenue |
 | Agent ops | MCP server with human approval, guardrails, audit log | end to end tests over a real MCP session |
 
 In its first nine hours the public deployment decided 1.6 million breaks at
@@ -141,6 +141,19 @@ position. Workers update weights without locks.
   deployment, after 3.1 million outcomes, AUC was 0.763 with mean prediction
   3.02% against 2.95% observed.
 
+## First price and bid shading
+
+The auction format is a runtime setting: VCG by default, or first price, where
+winners pay their own bid. Under first price each auction campaign can run an
+epsilon-greedy bandit over seven shading levels inside the engine's
+one-second tick, scoring each level every 10 seconds by the surplus it
+actually earned (value minus price) and moving to the best level, with some
+exploration. Switching format or shading goes through `/v1/admin/config`, so
+on the public deployment it is one more change the ops agent can propose and
+a person has to approve. On a local run, 63 active campaigns spread their
+shading between 40% and 100% within 90 seconds and kept $865 of value they
+would otherwise have bid away.
+
 ## Budget pacing
 
 Each second, for every auction campaign with a budget, the pacer compares the
@@ -204,7 +217,7 @@ loop, built so the agent can never change production on its own:
   failures.
 - **Load generator:** open loop, latency measured from when each request was
   due, so a slow server cannot hide behind lower load.
-- **Tests:** 50 C++ tests (including brute-force checks for the solver and
+- **Tests:** 52 C++ tests (including brute-force checks for the solver and
   VCG), 9 Python tests, 5 end to end agent tests. CI builds and tests plain
   and under ASan and UBSan on every push.
 
