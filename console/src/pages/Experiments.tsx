@@ -86,6 +86,76 @@ function AuctionFormatCard() {
   );
 }
 
+type ModelMetrics = { auc: number; normalized_entropy: number; calibration_error: number; corr_with_truth: number; train_s?: number };
+type Ranking = {
+  train_rows: number;
+  ab_auctions: number;
+  candidates: number;
+  offline: Record<"ftrl" | "dcn" | "ensemble" | "oracle", ModelMetrics>;
+  ab: Record<"oracle" | "ftrl" | "ensemble" | "dcn" | "random", { pct_of_oracle: number; value_per_1k: number }>;
+};
+
+const MODEL: [keyof Ranking["ab"], string, string][] = [
+  ["oracle", "Oracle (true rates)", "var(--faint)"],
+  ["ftrl", "FTRL, production", "var(--accent)"],
+  ["ensemble", "FTRL + DCN blend", "var(--warn)"],
+  ["dcn", "DCN-v2 (PyTorch)", "var(--good)"],
+  ["random", "Random choice", "var(--line)"],
+];
+
+function RankingCard() {
+  const { data } = useOnce(() => api.static<Ranking>("ranking.json"));
+  if (!data) return null;
+  const o = data.offline;
+  return (
+    <Card
+      className="mt-4"
+      title="Linear or deep?"
+      subtitle={`production FTRL against a DCN-v2 network, ${fmt.int(data.train_rows)} training impressions, offline A/B on ${fmt.int(data.ab_auctions)} auctions scored with true rates`}
+    >
+      <div className="grid gap-6 lg:grid-cols-[1fr_1.1fr]">
+        <div className="space-y-2.5">
+          {MODEL.map(([k, label, color]) => (
+            <div key={k}>
+              <div className="mb-1 flex justify-between text-xs">
+                <span className="text-muted">{label}</span>
+                <span className="num text-ink">{fmt.pct(data.ab[k].pct_of_oracle)}</span>
+              </div>
+              <div className="h-2 overflow-hidden rounded-full bg-line/40">
+                <div className="h-full rounded-full" style={{ width: `${data.ab[k].pct_of_oracle}%`, background: color }} />
+              </div>
+            </div>
+          ))}
+          <div className="pt-1 text-[11px] text-faint">share of the oracle's auction value, same {data.candidates} bidders per auction for every model</div>
+        </div>
+        <div>
+          <table className="w-full text-sm">
+            <thead className="text-xs text-faint">
+              <tr className="border-b border-line"><th className="py-2 text-left font-medium">Model</th><th className="py-2 text-right font-medium">AUC</th><th className="py-2 text-right font-medium">Norm. entropy</th><th className="py-2 text-right font-medium">Corr. w/ truth</th></tr>
+            </thead>
+            <tbody>
+              {(["ftrl", "ensemble", "dcn", "oracle"] as const).map((k) => (
+                <tr key={k} className="border-b border-line/60">
+                  <td className="py-2.5 pr-2 text-muted">{MODEL.find((m) => m[0] === k)?.[1]}</td>
+                  <td className="num py-2.5 text-right text-ink">{o[k].auc.toFixed(3)}</td>
+                  <td className="num py-2.5 text-right text-ink">{o[k].normalized_entropy.toFixed(3)}</td>
+                  <td className="num py-2.5 text-right text-ink">{o[k].corr_with_truth.toFixed(2)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <p className="mt-3 text-xs leading-relaxed text-muted">
+            The crossed linear model won and trained {Math.round((o.dcn.train_s ?? 0) / Math.max(o.ftrl.train_s ?? 1, 0.01))} times faster. The simulated
+            world is built from additive effects over the same crosses FTRL sees, and there are only about 10,000 positive outcomes to learn
+            embeddings from; a bigger network overfit until early stopping reined it in. With unknown higher-order interactions and far more
+            data the result would likely flip, which is why the deep model has to beat the baseline offline before it gets traffic.
+          </p>
+        </div>
+      </div>
+    </Card>
+  );
+}
+
 const METHOD: Record<string, string> = { oracle: "perfect forecast", holt: "Holt's linear method", last: "latest report as is" };
 
 export default function Experiments() {
@@ -133,6 +203,7 @@ export default function Experiments() {
         </Card>
       </div>
       <AuctionFormatCard />
+      <RankingCard />
       <div className="mt-4 grid gap-4 lg:grid-cols-2">
         <Card title="Audience forecast backtest" subtitle="Holt's linear method on the concurrent-streams reports, 8 games">
           <table className="w-full text-sm">
