@@ -1,0 +1,100 @@
+{
+ "train_rows": 400000,
+ "test_rows": 100000,
+ "ab_auctions": 20000,
+ "candidates": 15,
+ "dcn": {
+  "embedding_dim": 8,
+  "max_epochs": 10,
+  "best_epoch": 4,
+  "val_logloss": [
+   0.06889617443084717,
+   0.06854315102100372,
+   0.06811299920082092,
+   0.06797289848327637,
+   0.06825849413871765,
+   0.06817591190338135
+  ]
+ },
+ "offline": {
+  "ftrl": {
+   "auc": 0.7457781362375874,
+   "logloss": 0.0671841924867803,
+   "normalized_entropy": 0.9173470382704421,
+   "calibration_error": 0.0015823049665726271,
+   "corr_with_truth": 0.8790439078815486,
+   "mean_pred": 0.013606214236151838,
+   "mean_label": 0.0139,
+   "train_s": 0.6013681888580322,
+   "predict_us": 1.476891040802002,
+   "params": null
+  },
+  "dcn": {
+   "auc": 0.7177186270454279,
+   "logloss": 0.0686632330099275,
+   "normalized_entropy": 0.9375421674097558,
+   "calibration_error": 0.0013049636886175722,
+   "corr_with_truth": 0.700078941401493,
+   "mean_pred": 0.014072876423597336,
+   "mean_label": 0.0139,
+   "train_s": 16.33634924888611,
+   "predict_us": 2.49345064163208,
+   "params": 24177
+  },
+  "ensemble": {
+   "auc": 0.7376498436176523,
+   "logloss": 0.06760254714345439,
+   "normalized_entropy": 0.923059340391542,
+   "calibration_error": 0.0011522587457306794,
+   "corr_with_truth": 0.8209122165687446,
+   "mean_pred": 0.013538158032387396,
+   "mean_label": 0.0139
+  },
+  "oracle": {
+   "auc": 0.7679052717667667,
+   "logloss": 0.06577593802959296,
+   "normalized_entropy": 0.8981184369043372,
+   "calibration_error": 0.0006396680626308241,
+   "corr_with_truth": 1.0,
+   "mean_pred": 0.013570030245744836,
+   "mean_label": 0.0139
+  }
+ },
+ "ab": {
+  "oracle": {
+   "value": 5886.602794909975,
+   "responses": 1453.9589699279086,
+   "value_per_1k": 294.3301397454988,
+   "responses_per_1k": 72.69794849639543,
+   "pct_of_oracle": 100.0
+  },
+  "ftrl": {
+   "value": 5556.548384018037,
+   "responses": 1275.8492360793048,
+   "value_per_1k": 277.82741920090183,
+   "responses_per_1k": 63.79246180396524,
+   "pct_of_oracle": 94.39312584199956
+  },
+  "ensemble": {
+   "value": 5334.035271125813,
+   "responses": 1237.044746066672,
+   "value_per_1k": 266.70176355629064,
+   "responses_per_1k": 61.85223730333359,
+   "pct_of_oracle": 90.61313387303869
+  },
+  "dcn": {
+   "value": 4834.931631971701,
+   "responses": 1158.4794472141125,
+   "value_per_1k": 241.74658159858504,
+   "responses_per_1k": 57.92397236070562,
+   "pct_of_oracle": 82.13449761129402
+  },
+  "random": {
+   "value": 1550.6944587585538,
+   "responses": 539.4515128604803,
+   "value_per_1k": 77.53472293792768,
+   "responses_per_1k": 26.97257564302402,
+   "pct_of_oracle": 26.342773799846107
+  }
+ }
+}

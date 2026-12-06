@@ -4,3 +4,5 @@ numpy>=2.0
 matplotlib>=3.8
 pytest>=8.0
 mcp>=2.3
+# ranking model comparison (python/analysis/ranking_models.py); install the CPU build:
+#   pip install torch --index-url https://download.pytorch.org/whl/cpu
