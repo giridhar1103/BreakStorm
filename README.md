@@ -18,6 +18,7 @@ operate it without ever changing production on its own.
 | Auction | CPM, CPC and target CPA bids, VCG prices | matches textbook VCG on every case in a randomized test |
 | Prefetch | Buys demand ahead of a break from live viewer counts | paid fill during a break storm 20% to 86% |
 | Pacing | Spend-rate throttle per campaign | no campaign stuck at the floor; overspenders throttled within seconds |
+| Auction formats | VCG against first price with bandit bid shading | naive first price overcharges by 81%; learned shading lands within 3% of VCG revenue |
 | Agent ops | MCP server with human approval, guardrails, audit log | end to end tests over a real MCP session |
 
 In its first nine hours the public deployment decided 1.6 million breaks at
@@ -161,6 +162,10 @@ Python), used to simulate whole games on the real decision code.
   bidding live only needed about 400,000 to match it.
 - With short bidder capacity, fill stops improving at a buying margin of
   about 1.1 to 1.2 while unused bundles keep growing.
+- Under first price, bidders who keep bidding full value pay 81% more than
+  under VCG. Bidders that learn to shade with a simple bandit settle near half
+  their value and bring revenue back within 3% of VCG, at a cost of about 2%
+  of total value.
 - The audience forecast (Holt's linear method, 0.8% error one minute out)
   barely matters at a one to five minute lead; most unused bundles come from
   splitting the buy by cohort.

@@ -90,10 +90,38 @@ the per-cohort split: small cohorts get rounded up, and the replay sample
 does not match each break's audience exactly. Pooling bundles across cohorts
 with similar prices would cut that more than a better forecast would.
 
+## Second price or first price?
+
+![auction format](figures/auction_format.png)
+
+`python/analysis/auction_format.py` runs 30,000 auctions per regime on the
+real engine (demo catalog, same viewers in every regime), three seeds:
+
+| Regime | Revenue vs VCG | Advertiser surplus | Value lost | Average shade |
+|--------|---------------:|-------------------:|-----------:|--------------:|
+| VCG, truthful bidders | baseline | 115.3 | 0% | 100% |
+| First price, bidders bid full value | +81.0% | 0 | 0% | 100% |
+| First price, bidders learn to shade | +2.6% | 107.4 | 1.7% | 50% |
+
+Per seed, naive first price took 80.1 to 81.5% more than VCG, and learned
+shading landed between -2.1% and +3.3% of VCG revenue, with 1.6 to 2.0% of
+total value lost. Each auction campaign runs an epsilon-greedy bandit over
+seven shading levels (40% to 100% of value), choosing a level every 150
+auctions and scoring it by its own surplus. The engine never sees true
+values, only shaded bids, which is why a winner's true value is recovered
+as its bid divided by its shade.
+
+The pattern is the one auction theory predicts: once bidders adapt, first
+price and second price raise similar revenue, so the switch to first price
+mostly moves the work of pricing from the exchange to the bidders. The cost
+here was a little allocative efficiency, because bidders who shade by
+different amounts sometimes reorder who wins.
+
 ## Limits
 
-- The bidder is a capacity model, not a market: no bid shading, no price
-  response to load.
+- The prefetch bidder is a capacity model, not a market: no price response
+  to load. The shading experiment uses independent bandits, not bidders
+  that model each other.
 - Bundles are treated as free if unused. Real deals can carry commitments.
 - Viewers are drawn from a fixed pool with random segments; real audiences
   are more clustered, which would make cohorts larger and waste lower.
