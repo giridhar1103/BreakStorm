@@ -13,6 +13,79 @@ type Sizing = {
   capacity: { capacity: number; prefetch: boolean; paid_fill_pct: number; revenue_per_1k_pods: number; live_calls: number }[];
 };
 
+type AuctionFormat = {
+  auctions_per_regime: number;
+  seeds: number;
+  regimes: Record<"vcg" | "first_naive" | "first_learned", {
+    summary: { revenue: number; surplus: number; welfare: number; mean_shade: number; revenue_vs_vcg_pct: number; welfare_vs_vcg_pct: number };
+    timeline: { epoch: number; revenue: number }[];
+  }>;
+};
+
+const REGIME: Record<string, string> = {
+  vcg: "VCG, truthful bidders",
+  first_naive: "First price, bidders bid full value",
+  first_learned: "First price, bidders learn to shade",
+};
+
+function smooth(xs: number[], k = 5) {
+  return xs.map((_, i) => {
+    const w = xs.slice(Math.max(0, i - k + 1), i + 1);
+    return w.reduce((a, b) => a + b, 0) / w.length;
+  });
+}
+
+function AuctionFormatCard() {
+  const { data } = useOnce(() => api.static<AuctionFormat>("auction.json"));
+  if (!data) return null;
+  const r = data.regimes;
+  const x = r.vcg.timeline.map((t) => (t.epoch * data.auctions_per_regime) / (r.vcg.timeline.length * 4) / 1000);
+  return (
+    <Card
+      className="mt-4"
+      title="Second price or first price?"
+      subtitle={`${fmt.int(data.auctions_per_regime)} auctions per regime on the real engine, median of ${data.seeds} seeds`}
+    >
+      <div className="grid gap-6 lg:grid-cols-[1.2fr_1fr]">
+        <LineChart
+          ariaLabel="Revenue per break as bidders adapt under each auction format"
+          x={x}
+          xFormat={(v) => `${v.toFixed(0)}k`}
+          yFormat={(v) => `$${v.toFixed(0)}`}
+          series={[
+            { key: "vcg", label: "VCG, truthful", color: "var(--accent)", values: smooth(r.vcg.timeline.map((t) => t.revenue)) },
+            { key: "naive", label: "first price, full bids", color: "var(--muted)", values: smooth(r.first_naive.timeline.map((t) => t.revenue)), dashed: true },
+            { key: "learned", label: "first price, learned shading", color: "var(--good)", values: smooth(r.first_learned.timeline.map((t) => t.revenue)) },
+          ]}
+        />
+        <div>
+          <table className="w-full text-sm">
+            <thead className="text-xs text-faint">
+              <tr className="border-b border-line"><th className="py-2 text-left font-medium">Regime</th><th className="py-2 text-right font-medium">Revenue vs VCG</th><th className="py-2 text-right font-medium">Value lost</th><th className="py-2 text-right font-medium">Avg shade</th></tr>
+            </thead>
+            <tbody>
+              {(Object.keys(REGIME) as (keyof typeof r)[]).map((k) => (
+                <tr key={k} className="border-b border-line/60">
+                  <td className="py-2.5 pr-2 text-muted">{REGIME[k]}</td>
+                  <td className="num py-2.5 text-right text-ink">{k === "vcg" ? "baseline" : `${r[k].summary.revenue_vs_vcg_pct > 0 ? "+" : ""}${fmt.pct(r[k].summary.revenue_vs_vcg_pct)}`}</td>
+                  <td className="num py-2.5 text-right text-ink">{fmt.pct(-r[k].summary.welfare_vs_vcg_pct)}</td>
+                  <td className="num py-2.5 text-right text-ink">{fmt.pct(r[k].summary.mean_shade * 100, 0)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <p className="mt-3 text-xs leading-relaxed text-muted">
+            Under VCG, bidding true value is the best strategy. Under first price you pay your bid, so bidders who keep bidding full value hand
+            the exchange about 80% more and keep nothing. When every campaign runs a simple bandit over how much to shade, they settle near
+            half their value and revenue comes back to within a few percent of VCG, as auction theory predicts. The price is about 2% of total
+            value: bidders shading by different amounts sometimes reorder who wins.
+          </p>
+        </div>
+      </div>
+    </Card>
+  );
+}
+
 const METHOD: Record<string, string> = { oracle: "perfect forecast", holt: "Holt's linear method", last: "latest report as is" };
 
 export default function Experiments() {
@@ -59,6 +132,7 @@ export default function Experiments() {
           <p className="mt-3 text-xs leading-relaxed text-muted">Fill stops improving between 1.1x and 1.2x; past that each extra 0.1 only adds about four points of unused bundles. The server ships at 1.25x because in the live replay the share of short breaks kept rising between planning and the break.</p>
         </Card>
       </div>
+      <AuctionFormatCard />
       <div className="mt-4 grid gap-4 lg:grid-cols-2">
         <Card title="Audience forecast backtest" subtitle="Holt's linear method on the concurrent-streams reports, 8 games">
           <table className="w-full text-sm">
