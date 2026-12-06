@@ -48,8 +48,9 @@ struct Response {
   std::vector<std::pair<std::string, std::string>> headers;
 };
 
-// Appends the wire form of resp to out.
-void serialize(const Response& resp, bool keep_alive, std::string& out);
+// Appends the wire form of resp to out. For a HEAD request pass head_only: the
+// headers (including the real Content-Length) go out, the body does not.
+void serialize(const Response& resp, bool keep_alive, std::string& out, bool head_only = false);
 
 const char* reason_phrase(int status);
 

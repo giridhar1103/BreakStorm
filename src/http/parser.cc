@@ -178,7 +178,7 @@ const char* reason_phrase(int status) {
   }
 }
 
-void serialize(const Response& resp, bool keep_alive, std::string& out) {
+void serialize(const Response& resp, bool keep_alive, std::string& out, bool head_only) {
   char num[24];
   out += "HTTP/1.1 ";
   auto r = std::to_chars(num, num + sizeof num, resp.status);
@@ -198,7 +198,7 @@ void serialize(const Response& resp, bool keep_alive, std::string& out) {
     out += v;
   }
   out += "\r\n\r\n";
-  out += resp.body;
+  if (!head_only) out += resp.body;
 }
 
 }  // namespace bs::http

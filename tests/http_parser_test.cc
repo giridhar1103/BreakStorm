@@ -68,3 +68,12 @@ TEST(http_serializes_response) {
   serialize(resp, true, out);
   CHECK(out == "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\n{}");
 }
+
+TEST(http_head_response_has_length_but_no_body) {
+  Response resp;
+  resp.body = "hello";
+  std::string out;
+  serialize(resp, true, out, true);
+  CHECK(out.find("Content-Length: 5") != std::string::npos);
+  CHECK(out.size() >= 4 && out.compare(out.size() - 4, 4, "\r\n\r\n") == 0);
+}

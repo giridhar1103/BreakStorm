@@ -211,7 +211,7 @@ void Service::handle(const http::Request& req, http::Response& resp) {
     b += "]}";
     return;
   }
-  if (req.method == "GET" && serve_static(p, resp)) return;
+  if ((req.method == "GET" || req.method == "HEAD") && serve_static(p, resp)) return;
   error_body(resp, 404, "not found");
 }
 

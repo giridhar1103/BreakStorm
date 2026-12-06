@@ -271,11 +271,13 @@ void Server::run_worker(Worker& w) {
       if (pr.status == ParseStatus::Incomplete) break;
       Response resp;
       bool keep = false;
+      bool head = false;
       if (pr.status == ParseStatus::Error) {
         resp.status = pr.error_status;
         resp.body = std::string("{\"error\":\"") + pr.error + "\"}";
       } else {
         keep = req.keep_alive;
+        head = req.method == "HEAD";
         w.current = c;
         w.deferred = false;
         try {
@@ -302,7 +304,7 @@ void Server::run_worker(Worker& w) {
           }
         }
       }
-      serialize(resp, keep, c->out);
+      serialize(resp, keep, c->out, head);
       if (!keep) c->close_after_write = true;
       if (c->out.size() - c->out_off > kMaxPendingOut) break;
     }
