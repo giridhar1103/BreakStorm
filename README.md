@@ -18,6 +18,7 @@ operate it without ever changing production on its own.
 | Auction | CPM, CPC and target CPA bids, VCG prices | matches textbook VCG on every case in a randomized test |
 | Prefetch | Buys demand ahead of a break from live viewer counts | paid fill during a break storm 20% to 86% |
 | Pacing | Spend-rate throttle per campaign | no campaign stuck at the floor; overspenders throttled within seconds |
+| Incrementality | Ghost-ad holdouts per campaign in the live engine, lift with 95% intervals checked against hidden truth | last-touch over-credits ads 2.6x; intervals hold the truth 92 to 98% of the time; a 10% holdout costs 1.4% revenue |
 | Ranking models | Production FTRL against a DCN-v2 network, offline A/B with ground truth | FTRL kept 94.4% of oracle value against 82.1% for the tuned DCN, and trains 27x faster |
 | Auction formats | VCG or first price, switchable while serving, with per-campaign bid shading learned online | naive first price overcharges by 81%; learned shading lands within 3% of VCG revenue |
 | Agent ops | MCP server with human approval, guardrails, audit log | end to end tests over a real MCP session |
@@ -155,6 +156,19 @@ a person has to approve. On a local run, 63 active campaigns spread their
 shading between 40% and 100% within 90 seconds and kept $865 of value they
 would otherwise have bid away.
 
+## Holdouts and lift
+
+Run with `--holdout 0.1` (or set `holdout` through `/v1/admin/config`) and
+each campaign keeps 10% of households unexposed, picked by hashing the
+household with the campaign. When a held-out household would have seen the
+campaign, the engine gives the slot to the runner-up, solves the pod again
+and logs a ghost of the spot that would have run; ghosts count against
+frequency caps so both groups stay comparable. `/v1/campaigns` reports, per
+campaign, conversions among exposed and ghosted viewers, the lift with a 95%
+interval, and in simulation the hidden true value. The second solve only
+happens for pods that hit a holdout. Details and the holdout size study are
+in [docs/analysis.md](docs/analysis.md#did-the-ads-cause-the-conversions).
+
 ## Budget pacing
 
 Each second, for every auction campaign with a budget, the pacer compares the
@@ -176,6 +190,10 @@ Python), used to simulate whole games on the real decision code.
   bidding live only needed about 400,000 to match it.
 - With short bidder capacity, fill stops improving at a buying margin of
   about 1.1 to 1.2 while unused bundles keep growing.
+- Ghost-ad holdouts measure what the ads really cause: last-touch attribution
+  credited them with 2.6 times the conversions they caused, and the
+  per-campaign 95% intervals held the hidden true lift 92 to 98% of the time.
+  A 10% holdout cost 1.4% of revenue.
 - A fair bake-off between the production FTRL model and a DCN-v2 network
   (PyTorch, early stopping) kept the linear model: 94.4% of oracle auction
   value against 82.1%, on the same 20,000 auctions scored with true rates.
@@ -221,7 +239,7 @@ loop, built so the agent can never change production on its own:
   failures.
 - **Load generator:** open loop, latency measured from when each request was
   due, so a slow server cannot hide behind lower load.
-- **Tests:** 52 C++ tests (including brute-force checks for the solver and
+- **Tests:** 53 C++ tests (including brute-force checks for the solver and
   VCG), 9 Python tests, 5 end to end agent tests. CI builds and tests plain
   and under ASan and UBSan on every push.
 

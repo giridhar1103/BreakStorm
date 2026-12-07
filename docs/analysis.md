@@ -155,6 +155,45 @@ value. With unknown or higher-order interactions and far more data, the
 result would likely flip; this is the case for keeping a strong crossed
 linear baseline and making a deep model earn its place.
 
+## Did the ads cause the conversions?
+
+![incrementality](figures/incrementality.png)
+
+Every campaign holds out a share of households, picked by hashing the
+household with the campaign. When a held-out household's best pod includes
+the campaign, the engine hands that bucket to its runner-up, solves again and
+logs a ghost: the spot that would have run. Ghosts count against frequency
+caps as if they had run, so both groups face the same caps. Lift is then
+`1 - (ghost conversion rate / exposed conversion rate)`, on exactly the
+viewers the campaign would have reached, with a 95% interval from the delta
+method on the log of the ratio.
+
+In the simulated world part of every conversion is organic, and each campaign
+has a hidden share (15% to 75%) that its ads really cause, so every estimate
+can be checked. `python/analysis/incrementality.py` plays 80,000 breaks per
+run through the real engine at each holdout size, three seeds:
+
+| Holdout | Revenue vs none | Campaigns scored | Lift detected (interval above 0) | Median 95% half-width | Interval holds the truth |
+|--------:|----------------:|-----------------:|---------------------------------:|----------------------:|-------------------------:|
+| 2%  | +0.2% | 26 | 1  | 154 pts | 96% |
+| 5%  | +0.1% | 33 | 3  | 78 pts  | 97% |
+| 10% | -1.4% | 37 | 8  | 53 pts  | 92% |
+| 20% | -6.6% | 40 | 19 | 38 pts  | 98% |
+
+The intervals are honest (92% to 98% coverage for a 95% interval) but wide:
+lift is a ratio of two small conversion rates, and the holdout side has few
+conversions. Precision improves with the square root of the holdout size,
+while the revenue cost grows faster than linearly once the runner-ups run
+thin, so beyond about 10% a longer measurement window is the cheaper way to
+precision. Small holdouts cost nothing measurable here because the runner-up
+is usually close in value.
+
+Last-touch attribution, which credits every conversion after an ad to that
+ad, gave the ads 2.6 times the conversions they caused: only 39% would not
+have happened anyway. A model trained on attributed conversions, which is
+what the ranking model learns from, values ads by that inflated number; a
+holdout is the only way to see the gap.
+
 ## Limits
 
 - The prefetch bidder is a capacity model, not a market: no price response
