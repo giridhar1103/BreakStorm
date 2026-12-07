@@ -227,6 +227,77 @@ function LiftCard() {
   );
 }
 
+type StormArm = { paid_fill_pct: number; revenue_per_1k_pods: number; live_calls: number; bundles_bought: number; bundles_unused: number };
+type Pooling = {
+  policies: { key: string; label: string; paid_fill_pct: number; waste_pct: number; revenue_vs_before_pct: number; live_calls: number }[];
+  storm: Record<"live_only" | "prefetch" | "pooled" | "pooled_replan", StormArm>;
+};
+
+const ARM: [keyof Pooling["storm"], string][] = [
+  ["live_only", "Live calls only"],
+  ["prefetch", "Per cohort (before)"],
+  ["pooled", "Pooled"],
+  ["pooled_replan", "Pooled + re-plan"],
+];
+
+function PoolingCard() {
+  const { data } = useOnce(() => api.static<Pooling>("pooling.json"));
+  if (!data) return null;
+  const st = data.storm;
+  const maxWaste = Math.max(...data.policies.map((p) => p.waste_pct));
+  return (
+    <Card
+      className="mt-4"
+      title="Pool the buy, then look again"
+      subtitle="untargeted pool for small cohorts and the safety margin, plus a second replay 5 seconds before the break"
+    >
+      <div className="grid gap-6 lg:grid-cols-[1fr_1.15fr]">
+        <div>
+          <div className="mb-2 text-[11px] uppercase tracking-[0.08em] text-faint">Whole-game simulation: bundles bought but unused</div>
+          <div className="space-y-2">
+            {data.policies.map((p) => (
+              <div key={p.key}>
+                <div className="mb-0.5 flex justify-between gap-2 text-xs">
+                  <span className="truncate text-muted">{p.label}</span>
+                  <span className="num shrink-0 text-ink">{fmt.pct(p.waste_pct)} <span className="text-faint">· rev {p.revenue_vs_before_pct > 0 ? "+" : ""}{fmt.pct(p.revenue_vs_before_pct)}</span></span>
+                </div>
+                <div className="h-1.5 overflow-hidden rounded-full bg-line/40">
+                  <div className="h-full rounded-full" style={{ width: `${(p.waste_pct / maxWaste) * 100}%`, background: p.key.startsWith("per_cohort") ? "var(--muted)" : "var(--good)" }} />
+                </div>
+              </div>
+            ))}
+          </div>
+          <div className="mt-2 text-[11px] text-faint">same 97.9% fill in every policy; bidders capped at 25k calls per second</div>
+        </div>
+        <div>
+          <div className="mb-2 text-[11px] uppercase tracking-[0.08em] text-faint">HTTP break storm replay, real server</div>
+          <table className="w-full text-sm">
+            <thead className="text-xs text-faint">
+              <tr className="border-b border-line"><th className="py-2 text-left font-medium"></th><th className="py-2 text-right font-medium">Fill</th><th className="py-2 text-right font-medium">Rev / 1k</th><th className="py-2 text-right font-medium">Live calls</th><th className="py-2 text-right font-medium">Unused</th></tr>
+            </thead>
+            <tbody>
+              {ARM.map(([k, label]) => (
+                <tr key={k} className={`border-b border-line/60 ${k === "pooled_replan" ? "text-good" : ""}`}>
+                  <td className="py-2.5 pr-2 text-muted">{label}</td>
+                  <td className="num py-2.5 text-right text-ink">{fmt.pct(st[k].paid_fill_pct)}</td>
+                  <td className="num py-2.5 text-right text-ink">{fmt.usd(st[k].revenue_per_1k_pods)}</td>
+                  <td className="num py-2.5 text-right text-ink">{fmt.int(st[k].live_calls)}</td>
+                  <td className="num py-2.5 text-right text-ink">{st[k].bundles_bought ? fmt.pct((100 * st[k].bundles_unused) / st[k].bundles_bought) : "n/a"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <p className="mt-3 text-xs leading-relaxed text-muted">
+            Splitting the buy across a hundred cohorts on a small replay sample left most waste in cohorts that never showed up. One shared
+            untargeted pool absorbs that, at a slightly lower price. In the live replay viewers keep using up sponsor caps after the plan, so a
+            second look 5 seconds out tops up exactly what is short: more of the break sold, no live calls, and higher revenue.
+          </p>
+        </div>
+      </div>
+    </Card>
+  );
+}
+
 const METHOD: Record<string, string> = { oracle: "perfect forecast", holt: "Holt's linear method", last: "latest report as is" };
 
 export default function Experiments() {
@@ -273,6 +344,7 @@ export default function Experiments() {
           <p className="mt-3 text-xs leading-relaxed text-muted">Fill stops improving between 1.1x and 1.2x; past that each extra 0.1 only adds about four points of unused bundles. The server ships at 1.25x because in the live replay the share of short breaks kept rising between planning and the break.</p>
         </Card>
       </div>
+      <PoolingCard />
       <AuctionFormatCard />
       <RankingCard />
       <LiftCard />

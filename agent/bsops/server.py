@@ -36,6 +36,7 @@ LIMITS = {
     "demand_timeout_ms": (10, 2000, 200),
     "demand_max_queue": (0, 100000, 2000),
     "holdout": (0.0, 0.3, 0.1),
+    "prefetch_replan_s": (0, 15, 5),
 }
 SIZING = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
                       "docs", "prefetch_sizing.json")
@@ -77,6 +78,8 @@ def get_state() -> dict:
         "live_bid_timeouts": s["live_timeouts"],
         "live_bid_shed": s.get("live_shed", 0),
         "served_from_prefetch": s["cache_hits"],
+        "served_from_untargeted_pool": s.get("pool_hits", 0),
+        "break_replans": s.get("replans", 0),
         "prefetched_bundles_waiting": s["cache_bundles"],
         "p50_ms": s["p50_ms"],
         "p99_ms": s["p99_ms"],
@@ -106,13 +109,17 @@ def plan_break(event_id: str, starts_in_s: float, duration_s: int = 120) -> dict
 def propose_config_change(reason: str, prefetch_safety: float | None = None, demand_timeout_ms: int | None = None,
                           demand_max_queue: int | None = None, prefetch: bool | None = None,
                           auction: str | None = None, bid_shading: bool | None = None,
-                          holdout: float | None = None) -> dict:
+                          holdout: float | None = None, prefetch_pool: bool | None = None,
+                          prefetch_replan_s: int | None = None) -> dict:
     """Propose new runtime knob values, including the auction format (vcg or first_price),
     whether bidders learn to shade, and the share of households held out of each campaign
-    to measure lift. Creates a pending change that a person must approve."""
+    to measure lift, whether prefetch pools small cohorts into an untargeted pool, and how many
+    seconds before a break it plans again (0 turns that off). Creates a pending change that a
+    person must approve."""
     args = {k: v for k, v in {"prefetch_safety": prefetch_safety, "demand_timeout_ms": demand_timeout_ms,
                               "demand_max_queue": demand_max_queue, "prefetch": prefetch,
-                              "auction": auction, "bid_shading": bid_shading, "holdout": holdout}.items()
+                              "auction": auction, "bid_shading": bid_shading, "holdout": holdout,
+                              "prefetch_pool": prefetch_pool, "prefetch_replan_s": prefetch_replan_s}.items()
             if v is not None}
     if auction is not None and auction not in ("vcg", "first_price"):
         raise ToolError("auction must be vcg or first_price")
