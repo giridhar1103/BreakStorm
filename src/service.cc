@@ -53,6 +53,8 @@ Service::Service(std::shared_ptr<const Catalog> catalog, EngineOptions eopts, Se
       timeout_ms_(opts_.demand_timeout_ms),
       max_queue_(opts_.demand_max_queue >= 0 ? opts_.demand_max_queue : opts_.demand_conns) {
   if (!opts_.web_dir.empty()) load_web_dir(opts_.web_dir);
+  pool_on_.store(opts_.prefetch_pool);
+  replan_s_.store(opts_.prefetch_replan_s);
   if (opts_.simulate_outcomes) world_ = std::make_unique<World>(*catalog_, opts_.world_seed);
   if (!opts_.state_dir.empty()) {
     const std::string path = opts_.state_dir + "/model.bin";
@@ -275,7 +277,12 @@ void Service::handle_pod(const http::Request& req, http::Response& resp) {
   if (needed && opts_.demand_port > 0) {
     needed_programmatic_.add();
     std::vector<Bid> bundle;
-    if (prefetch_on_.load(std::memory_order_relaxed) && cache_.take(cohort.key(), now, bundle)) {
+    bool hit = prefetch_on_.load(std::memory_order_relaxed) && cache_.take(cohort.key(), now, bundle);
+    if (!hit && prefetch_on_.load(std::memory_order_relaxed) && cache_.take(kPoolCohort, now, bundle)) {
+      hit = true;
+      pool_hits_.add();
+    }
+    if (hit) {
       cache_hits_.add();
       engine_.fill_programmatic(*d, *pr, bundle);
     } else {
@@ -401,17 +408,73 @@ void Service::handle_break(const http::Request& req, http::Response& resp) {
   }
   if (streams <= 0) return error_body(resp, 409, "no concurrent-streams report for this event yet");
 
-  // Forecast by replaying recent requests through direct-sold decisioning
-  // as of the break's start: the share that comes up short, and their
-  // cohorts, scale up to the expected audience.
   const uint32_t now = unix_now();
   const uint32_t break_at = now + static_cast<uint32_t>(lead);
+  const uint32_t not_before = break_at > 0 ? break_at - 1 : 0;
+  const uint32_t expires = break_at + static_cast<uint32_t>(duration) + 30;
+  BuyPlan plan = plan_buy(break_at, streams);
+
+  // With a re-plan coming, buy most of it now and the rest with fresher data.
+  const int rs = replan_s_.load();
+  const bool will_replan = rs > 0 && lead > rs + 2;
+  const double early = will_replan ? opts_.prefetch_first_share : 1.0;
+  std::vector<PrefetchJob> jobs;
+  int64_t planned = 0;
+  auto add_jobs = [&](const Cohort& c, int bundles) {
+    for (int left = bundles; left > 0; left -= opts_.prefetch_pods_per_call) {
+      jobs.push_back(PrefetchJob{c, std::min(left, opts_.prefetch_pods_per_call), not_before, expires});
+    }
+    planned += bundles;
+  };
+  for (const auto& [c, n] : plan.per_cohort) add_jobs(c, static_cast<int>(std::floor(n * early)));
+  const int pool_bundles = static_cast<int>(std::floor(plan.pool * early));
+  add_jobs(Cohort{0, -1}, pool_bundles);
+  const size_t n_cohorts = plan.per_cohort.size();
+  // The first buy has to land before the re-plan looks at what is held.
+  const double window = std::max(0.5, lead - std::max<double>(opts_.prefetch_margin_s, will_replan ? rs + 1 : 0));
+  const double need_rate = plan.need_rate;
+
+  const bool dry_run = v["dry_run"].as_bool(false);
+  const size_t calls = jobs.size();
+  if (!dry_run) {
+    dispatch(std::move(jobs), window);
+    if (will_replan && server_) {
+      const uint64_t at_ns = static_cast<uint64_t>((lead - rs) * 1e9);
+      server_->loop(0).post([this, event, break_at, not_before, expires, at_ns] {
+        http::Loop::current()->add_timer(at_ns, [this, event, break_at, not_before, expires] {
+          replan(event, break_at, not_before, expires);
+        });
+      });
+    }
+  }
+  resp.body = "{\"event_id\":";
+  json::append_quoted(resp.body, event);
+  resp.body += ",\"streams\":" + std::to_string(streams) + ",\"need_rate\":";
+  json::append_number(resp.body, std::round(need_rate * 1000) / 1000);
+  resp.body += ",\"dry_run\":";
+  resp.body += dry_run ? "true" : "false";
+  resp.body += ",\"calls\":" + std::to_string(calls) + ",\"safety\":";
+  json::append_number(resp.body, safety_.load());
+  resp.body += ",\"sampled\":" + std::to_string(plan.sampled) + ",\"bundles_planned\":" + std::to_string(planned) +
+               ",\"cohorts\":" + std::to_string(n_cohorts) + ",\"pool_bundles\":" + std::to_string(pool_bundles) +
+               ",\"replan_in_s\":" + std::to_string(will_replan ? static_cast<int>(lead) - rs : 0) +
+               ",\"window_s\":";
+  json::append_number(resp.body, window);
+  resp.body += "}";
+}
+
+Service::BuyPlan Service::plan_buy(uint32_t break_at, int64_t streams) {
+  // Forecast by replaying recent requests through direct-sold decisioning as
+  // of the break's start: the share that comes up short, and their cohorts,
+  // scale up to the expected audience.
+  BuyPlan plan;
   std::vector<std::shared_ptr<const PodRequest>> sample;
   {
     std::lock_guard<std::mutex> lock(recent_mu_);
     sample = recent_;
   }
   if (sample.size() > 2000) sample.resize(2000);
+  plan.sampled = sample.size();
   std::map<uint64_t, std::pair<Cohort, int>> short_by_cohort;
   int short_pods = 0;
   for (const auto& r : sample) {
@@ -426,52 +489,82 @@ void Service::handle_break(const http::Request& req, http::Response& resp) {
       ++e.second;
     }
   }
-  const double need_rate = sample.empty() ? mix_.need_rate() : static_cast<double>(short_pods) / static_cast<double>(sample.size());
-  const double total = static_cast<double>(streams) * need_rate * safety_.load();
-  const uint32_t not_before = break_at > 0 ? break_at - 1 : 0;
-  const uint32_t expires = break_at + static_cast<uint32_t>(duration) + 30;
-  std::vector<PrefetchJob> jobs;
-  int64_t planned = 0;
-  for (const auto& [key, e] : short_by_cohort) {
-    const double share = static_cast<double>(e.second) / static_cast<double>(short_pods);
-    int bundles = static_cast<int>(std::ceil(total * share));
-    for (int left = bundles; left > 0; left -= opts_.prefetch_pods_per_call) {
-      jobs.push_back(PrefetchJob{e.first, std::min(left, opts_.prefetch_pods_per_call), not_before, expires});
+  plan.need_rate = sample.empty() ? mix_.need_rate() : static_cast<double>(short_pods) / static_cast<double>(sample.size());
+  const double base = static_cast<double>(streams) * plan.need_rate;
+  const double safety = safety_.load();
+  if (short_pods == 0) return plan;
+  if (!pool_on_.load()) {
+    for (const auto& [key, e] : short_by_cohort) {
+      plan.per_cohort.emplace_back(e.first, static_cast<int>(std::ceil(base * safety * e.second / short_pods)));
     }
-    planned += bundles;
+    return plan;
   }
-  const size_t n_cohorts = short_by_cohort.size();
-  const double window = std::max(0.5, lead - opts_.prefetch_margin_s);
-
-  const bool dry_run = v["dry_run"].as_bool(false);
-  const size_t calls = jobs.size();
-  // Spread the calls evenly across the lead window on worker 0.
-  if (!dry_run && server_ && !jobs.empty()) {
-    const uint64_t step_ns = static_cast<uint64_t>(window * 1e9 / static_cast<double>(jobs.size()));
-    server_->loop(0).post([this, jobs = std::move(jobs), step_ns]() mutable {
-      http::Loop* loop = http::Loop::current();
-      for (size_t i = 0; i < jobs.size(); ++i) {
-        loop->add_timer(step_ns * i, [this, job = jobs[i]] {
-          prefetch_queue_.push_back(job);
-          pump_prefetch();
-        });
-      }
-    });
+  int per_total = 0;
+  for (const auto& [key, e] : short_by_cohort) {
+    if (static_cast<double>(e.second) < opts_.prefetch_pool_min_share * static_cast<double>(sample.size())) continue;
+    const int n = static_cast<int>(std::floor(base * e.second / short_pods));
+    if (n <= 0) continue;
+    plan.per_cohort.emplace_back(e.first, n);
+    per_total += n;
   }
+  plan.pool = std::max(0, static_cast<int>(std::ceil(base * safety)) - per_total);
+  return plan;
+}
 
-  resp.body = "{\"event_id\":";
-  json::append_quoted(resp.body, event);
-  resp.body += ",\"streams\":" + std::to_string(streams) + ",\"need_rate\":";
-  json::append_number(resp.body, std::round(need_rate * 1000) / 1000);
-  resp.body += ",\"dry_run\":";
-  resp.body += dry_run ? "true" : "false";
-  resp.body += ",\"calls\":" + std::to_string(calls) + ",\"safety\":";
-  json::append_number(resp.body, safety_.load());
-  resp.body += ",\"sampled\":" + std::to_string(sample.size()) + ",\"bundles_planned\":" + std::to_string(planned) +
-               ",\"cohorts\":" + std::to_string(n_cohorts) +
-               ",\"window_s\":";
-  json::append_number(resp.body, window);
-  resp.body += "}";
+void Service::dispatch(std::vector<PrefetchJob> jobs, double window_s) {
+  // Spread the calls evenly across the window on worker 0.
+  if (!server_ || jobs.empty()) return;
+  const uint64_t step_ns = static_cast<uint64_t>(window_s * 1e9 / static_cast<double>(jobs.size()));
+  server_->loop(0).post([this, jobs = std::move(jobs), step_ns]() mutable {
+    http::Loop* loop = http::Loop::current();
+    for (size_t i = 0; i < jobs.size(); ++i) {
+      loop->add_timer(step_ns * i, [this, job = jobs[i]] {
+        pending_[{job.cohort.key(), job.not_before}] += job.pods;
+        prefetch_queue_.push_back(job);
+        pump_prefetch();
+      });
+    }
+  });
+}
+
+void Service::replan(const std::string& event, uint32_t break_at, uint32_t not_before, uint32_t expires) {
+  // A few seconds out: the latest audience report and a fresh replay, which
+  // now sees the caps viewers used up since the first plan. Top up whatever
+  // is short; nothing is sold back.
+  int64_t streams = 0;
+  {
+    std::lock_guard<std::mutex> lock(events_mu_);
+    auto it = events_.find(event);
+    if (it != events_.end()) streams = it->second.sstreams + it->second.cstreams;
+  }
+  if (streams <= 0 || unix_now() + 1 >= break_at) return;
+  replans_.add();
+  BuyPlan plan = plan_buy(break_at, streams);
+  std::vector<PrefetchJob> jobs;
+  int want_total = plan.pool, covered = 0, added = 0;
+  auto add = [&](const Cohort& c, int bundles) {
+    for (int left = bundles; left > 0; left -= opts_.prefetch_pods_per_call) {
+      jobs.push_back(PrefetchJob{c, std::min(left, opts_.prefetch_pods_per_call), not_before, expires});
+    }
+    added += std::max(0, bundles);
+  };
+  auto pending = [&](uint64_t key) {
+    auto it = pending_.find({key, not_before});
+    return it == pending_.end() ? 0 : it->second;
+  };
+  for (const auto& [c, n] : plan.per_cohort) {
+    const int held = cache_.held(c.key(), not_before) + pending(c.key());
+    want_total += n;
+    covered += std::max(held, n);
+    if (n > held) add(c, n - held);
+  }
+  if (pool_on_.load()) {
+    add(Cohort{0, -1}, want_total - covered - cache_.held(kPoolCohort, not_before) - pending(kPoolCohort));
+  }
+  replan_bundles_.add(static_cast<uint64_t>(added));
+  // Land the top-up a second before the break.
+  const double window = std::max(0.3, static_cast<double>(break_at) - static_cast<double>(unix_now()) - 1.5);
+  dispatch(std::move(jobs), window);
 }
 
 void Service::pump_prefetch() {
@@ -493,8 +586,10 @@ void Service::prefetch_call(Cohort cohort, int pods, uint32_t not_before, uint32
   const int slots = opts_.prefetch_slots;
   std::string body = bid_request_body(*catalog_, cohort, slots, {15, 30}, {}, pods);
   // Prefetch can wait longer than a viewer: it has the whole lead window.
-  tl_prefetch->post("/bid", std::move(body), 2'000'000'000ull, [this, cohort, slots, not_before, expires](http::UpstreamResult r) {
+  tl_prefetch->post("/bid", std::move(body), 2'000'000'000ull, [this, cohort, slots, pods, not_before, expires](http::UpstreamResult r) {
     --prefetch_inflight_;
+    auto pit = pending_.find({cohort.key(), not_before});
+    if (pit != pending_.end() && (pit->second -= pods) <= 0) pending_.erase(pit);
     std::vector<Bid> bids;
     if (r.status == 200 && parse_bids(r.body, bids)) {
       std::vector<std::vector<Bid>> bundles;
@@ -524,6 +619,9 @@ void Service::write_config(std::string& b) const {
   b += engine_.learn_shading() ? "true" : "false";
   b += ",\"holdout\":";
   json::append_number(b, engine_.holdout());
+  b += ",\"prefetch_pool\":";
+  b += pool_on_.load() ? "true" : "false";
+  b += ",\"prefetch_replan_s\":" + std::to_string(replan_s_.load());
   b += "}";
 }
 
@@ -561,7 +659,15 @@ void Service::handle_admin_config(const http::Request& req, http::Response& resp
   if (!ho.is_null() && (!ho.is_number() || ho.as_number() < 0 || ho.as_number() > 0.5)) {
     return error_body(resp, 422, "holdout must be between 0 and 0.5");
   }
+  const auto& pp = v["prefetch_pool"];
+  const auto& rp = v["prefetch_replan_s"];
+  if (!pp.is_null() && !pp.is_bool()) return error_body(resp, 422, "prefetch_pool must be true or false");
+  if (!rp.is_null() && (!rp.is_number() || rp.as_int() < 0 || rp.as_int() > 30)) {
+    return error_body(resp, 422, "prefetch_replan_s must be between 0 and 30");
+  }
   if (!ho.is_null()) engine_.set_holdout(ho.as_number());
+  if (!pp.is_null()) pool_on_.store(pp.as_bool());
+  if (!rp.is_null()) replan_s_.store(static_cast<int>(rp.as_int()));
   if (!au.is_null()) engine_.set_vcg(au.as_string() == "vcg");
   if (!bs.is_null()) engine_.set_learn_shading(bs.as_bool());
   if (!sf.is_null()) safety_.store(sf.as_number());
@@ -593,6 +699,9 @@ void Service::handle_state(http::Response& resp) {
   num("revenue_usd", static_cast<double>(st.revenue_micros.value()) / 1e6);
   num("needed_programmatic", static_cast<double>(needed_programmatic_.value()));
   num("cache_hits", static_cast<double>(cache_hits_.value()));
+  num("pool_hits", static_cast<double>(pool_hits_.value()));
+  num("replans", static_cast<double>(replans_.value()));
+  num("replan_bundles", static_cast<double>(replan_bundles_.value()));
   num("live_calls", static_cast<double>(live_calls_.value()));
   num("live_timeouts", static_cast<double>(live_timeouts_.value()));
   num("live_failures", static_cast<double>(live_failures_.value()));
@@ -626,6 +735,8 @@ void Service::handle_metrics(http::Response& resp) {
   prom_counter(b, "bs_needed_programmatic_total", "Pods with paid time left after direct-sold",
                needed_programmatic_.value());
   prom_counter(b, "bs_prefetch_hits_total", "Pods filled from prefetched bids", cache_hits_.value());
+  prom_counter(b, "bs_prefetch_pool_hits_total", "Prefetch hits served from the untargeted pool", pool_hits_.value());
+  prom_counter(b, "bs_prefetch_replans_total", "Break plans revisited shortly before the break", replans_.value());
   prom_counter(b, "bs_live_bid_calls_total", "Live calls to the demand partner", live_calls_.value());
   prom_counter(b, "bs_live_bid_ok_total", "Live bid calls answered in time", live_ok_.value());
   prom_counter(b, "bs_live_bid_timeouts_total", "Live bid calls past the deadline", live_timeouts_.value());

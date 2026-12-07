@@ -43,6 +43,15 @@ struct ServiceOptions {
   int prefetch_max_inflight = 16;
   double prefetch_safety = 1.25;  // leftovers just expire; running dry mid-break is what hurts
   int prefetch_margin_s = 2;      // finish this long before the break
+  // Pooling: buy the base forecast per cohort only for cohorts common enough
+  // in the replay to trust their share; the rest, and the whole safety margin,
+  // go into one untargeted pool any viewer can draw from.
+  bool prefetch_pool = true;
+  double prefetch_pool_min_share = 0.025;  // of replayed requests
+  // Plan again this many seconds before the break and top up (0: off). With it
+  // on, the first plan buys prefetch_first_share of what it wants.
+  int prefetch_replan_s = 5;
+  double prefetch_first_share = 0.85;
   RenderOptions render;
   std::string web_dir;  // static demo files, loaded once at startup; empty disables
   // Draw viewer responses from the simulated world after each pod and let the
@@ -133,6 +142,18 @@ class Service {
     uint32_t expires = 0;
   };
 
+  struct BuyPlan {
+    std::vector<std::pair<Cohort, int>> per_cohort;
+    int pool = 0;
+    size_t sampled = 0;
+    double need_rate = 0;
+  };
+  BuyPlan plan_buy(uint32_t break_at, int64_t streams);
+  void replan(const std::string& event, uint32_t break_at, uint32_t not_before, uint32_t expires);
+  void dispatch(std::vector<PrefetchJob> jobs, double window_s);
+  std::atomic<bool> pool_on_;
+  std::atomic<int> replan_s_;
+
   // A sample of recent pod requests. Break planning replays them through the
   // direct-sold engine (dry run, at the break's start time) to forecast how
   // many pods will need programmatic fill and for which cohorts. Unlike a
@@ -144,10 +165,16 @@ class Service {
   std::atomic<uint64_t> recent_seen_{0};
   std::vector<PrefetchJob> prefetch_queue_;
   int prefetch_inflight_ = 0;
+  // Bundles queued or in flight, by (cohort, break): what a re-plan must
+  // count as already bought. Worker 0 only.
+  std::map<std::pair<uint64_t, uint32_t>, int> pending_;
 
   metrics::Counter bad_requests_;
   metrics::Counter needed_programmatic_;
   metrics::Counter cache_hits_;
+  metrics::Counter pool_hits_;
+  metrics::Counter replans_;
+  metrics::Counter replan_bundles_;
   metrics::Counter live_calls_;
   metrics::Counter live_ok_;
   metrics::Counter live_timeouts_;
