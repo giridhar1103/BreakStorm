@@ -20,6 +20,7 @@ void usage() {
                "                  [--demand HOST:PORT] [--demand-timeout-ms N] [--demand-conns N]\n"
                "                  [--demand-max-queue N] [--web DIR]\n"
                "                  [--simulate-outcomes] [--world-seed N] [--first-price] [--holdout FRAC] [--state-dir DIR]\n"
+               "                  [--node NAME --peer HOST:PORT ... --cluster-token T] [--budget-share F]\n"
                "                  [--no-prefetch]\n");
 }
 
@@ -31,6 +32,7 @@ int main(int argc, char** argv) {
   sopts.port = 8040;
   bs::EngineOptions eopts;
   bs::ServiceOptions vopts;
+  double budget_share = 1.0;  // this node's share of every budget, when several nodes serve
 
   for (int i = 1; i < argc; ++i) {
     std::string a = argv[i];
@@ -62,6 +64,18 @@ int main(int argc, char** argv) {
     else if (a == "--demand-max-queue") vopts.demand_max_queue = std::atoi(v.c_str());
     else if (a == "--web") vopts.web_dir = v;
     else if (a == "--holdout") eopts.holdout = std::atof(v.c_str());
+    else if (a == "--node") vopts.node = v;
+    else if (a == "--cluster-token") vopts.cluster_token = v;
+    else if (a == "--replicate-ms") vopts.replicate_ms = std::max(1, std::atoi(v.c_str()));
+    else if (a == "--budget-share") budget_share = std::atof(v.c_str());
+    else if (a == "--peer") {
+      size_t colon = v.rfind(':');
+      if (colon == std::string::npos) {
+        usage();
+        return 2;
+      }
+      vopts.peers.emplace_back(v.substr(0, colon), std::atoi(v.c_str() + colon + 1));
+    }
     else if (a == "--world-seed") vopts.world_seed = static_cast<uint64_t>(std::atoll(v.c_str()));
     else if (a == "--state-dir") vopts.state_dir = v;
     else if (a == "--demand") {
@@ -84,6 +98,17 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "catalog: %s\n", err.c_str());
     return 1;
   }
+  if (budget_share > 0 && budget_share < 1) {
+    // Budgets are split between nodes up front, so no node can overspend
+    // while waiting to hear from the others.
+    auto own = std::make_shared<bs::Catalog>(*catalog);
+    for (auto& c : own->campaigns) c.budget_micros = static_cast<int64_t>(static_cast<double>(c.budget_micros) * budget_share);
+    catalog = own;
+  }
+  if (!vopts.peers.empty() && vopts.cluster_token.empty()) {
+    std::fprintf(stderr, "--peer needs --cluster-token\n");
+    return 2;
+  }
 
   // Block the signals before threads start so only sigwait sees them.
   sigset_t sigs;
@@ -104,6 +129,7 @@ int main(int argc, char** argv) {
     return 1;
   }
   service.start_ticker();
+  service.start_replication();
   std::fprintf(stderr, "breakstorm on %s:%u, %d threads, catalog %s (%zu campaigns), demand %s\n", sopts.host.c_str(),
                server.port(), sopts.threads, catalog->version.c_str(), catalog->campaigns.size(),
                vopts.demand_port > 0 ? (vopts.demand_host + ":" + std::to_string(vopts.demand_port) +

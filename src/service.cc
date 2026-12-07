@@ -87,6 +87,90 @@ void Service::simulate(const PodRequest& req, const Decision& d, uint32_t now) {
   }
 }
 
+namespace {
+uint64_t unix_ns() {
+  return static_cast<uint64_t>(
+      std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::system_clock::now().time_since_epoch()).count());
+}
+thread_local std::vector<std::unique_ptr<http::Upstream>> tl_peers;
+}  // namespace
+
+void Service::start_replication() {
+  if (!server_ || opts_.peers.empty()) return;
+  server_->loop(0).post([this] {
+    struct Repeat {
+      static void arm(Service* svc) {
+        http::Loop::current()->add_timer(static_cast<uint64_t>(svc->opts_.replicate_ms) * 1'000'000ull, [svc] {
+          svc->flush_exposures();
+          arm(svc);
+        });
+      }
+    };
+    Repeat::arm(this);
+  });
+}
+
+void Service::flush_exposures() {
+  std::vector<ExposureRec> batch;
+  {
+    std::lock_guard<std::mutex> lock(outbox_mu_);
+    batch.swap(outbox_);
+  }
+  if (batch.empty()) return;
+  if (tl_peers.empty()) {
+    for (const auto& [host, port] : opts_.peers) {
+      tl_peers.push_back(std::make_unique<http::Upstream>(
+          *http::Loop::current(), http::UpstreamOptions{host, static_cast<uint16_t>(port), 4}));
+    }
+  }
+  // Plain text, one exposure per line, after a header line with the token,
+  // the sending node and when the batch left.
+  std::string body = opts_.cluster_token + " " + opts_.node + " " + std::to_string(unix_ns()) + "\n";
+  body.reserve(body.size() + batch.size() * 40);
+  for (const ExposureRec& e : batch) {
+    body += std::to_string(e.household) + " " + std::to_string(e.campaign) + " " + std::to_string(e.creative) + " " +
+            std::to_string(e.ts) + "\n";
+  }
+  const uint64_t n = batch.size();
+  for (auto& up : tl_peers) {
+    up->post("/v1/internal/exposures", body, 500'000'000ull, [this, n](http::UpstreamResult r) {
+      if (r.status == 200) replicated_out_.add(n);
+      else replication_failures_.add(n);
+    });
+  }
+}
+
+void Service::handle_exposures(const http::Request& req, http::Response& resp) {
+  if (req.method != "POST") return error_body(resp, 405, "use POST");
+  std::string_view b = req.body;
+  const size_t nl = b.find('\n');
+  if (nl == std::string_view::npos) return error_body(resp, 400, "empty batch");
+  std::string_view head = b.substr(0, nl);
+  const size_t sp1 = head.find(' ');
+  const size_t sp2 = sp1 == std::string_view::npos ? sp1 : head.find(' ', sp1 + 1);
+  if (sp2 == std::string_view::npos || opts_.cluster_token.empty() || head.substr(0, sp1) != opts_.cluster_token) {
+    return error_body(resp, 403, "not a cluster peer");
+  }
+  const uint64_t sent = std::strtoull(std::string(head.substr(sp2 + 1)).c_str(), nullptr, 10);
+  const uint64_t now = unix_ns();
+  if (sent && now > sent) replication_lag_ns_.record(now - sent);
+  uint64_t applied = 0;
+  size_t pos = nl + 1;
+  while (pos < b.size()) {
+    size_t end = b.find('\n', pos);
+    if (end == std::string_view::npos) end = b.size();
+    const std::string line(b.substr(pos, end - pos));
+    pos = end + 1;
+    unsigned long long hh = 0;
+    unsigned campaign = 0, creative = 0, ts = 0;
+    if (std::sscanf(line.c_str(), "%llu %u %u %u", &hh, &campaign, &creative, &ts) != 4) continue;
+    engine_.apply_remote_exposure(hh, campaign, creative, ts);
+    ++applied;
+  }
+  replicated_in_.add(applied);
+  resp.body = "{\"applied\":" + std::to_string(applied) + "}";
+}
+
 void Service::start_ticker() {
   if (!server_) return;
   server_->loop(0).post([this] {
@@ -188,6 +272,7 @@ void Service::handle(const http::Request& req, http::Response& resp) {
   const std::string_view p = req.path;
   if (p == "/v1/pod") return handle_pod(req, resp);
   if (p == "/v1/leap/concurrent-streams") return handle_leap(req, resp);
+  if (p == "/v1/internal/exposures") return handle_exposures(req, resp);
   if (p == "/v1/breaks") return handle_break(req, resp);
   if (p == "/v1/state") return handle_state(resp);
   if (p == "/v1/admin/config") return handle_admin_config(req, resp);
@@ -246,6 +331,13 @@ void Service::handle_pod(const http::Request& req, http::Response& resp) {
                          req.header("accept").find("application/json") != std::string_view::npos;
   const uint32_t now = unix_now();
   auto d = std::make_shared<Decision>(engine_.decide_direct(*pr, now));
+  if (!opts_.peers.empty() && pr->household && (!d->slots.empty() || !d->ghosts.empty())) {
+    std::lock_guard<std::mutex> lock(outbox_mu_);
+    for (const PodSlot& sl : d->slots) {
+      if (sl.source == SlotSource::Direct) outbox_.push_back(ExposureRec{pr->household, sl.campaign, sl.creative, now});
+    }
+    for (const Ghost& g : d->ghosts) outbox_.push_back(ExposureRec{pr->household, g.campaign, g.creative, now});
+  }
 
   const int gap = pr->pod_dur_s - d->paid_s;
   const int slots_left = pr->max_slots - static_cast<int>(d->slots.size());
@@ -699,6 +791,14 @@ void Service::handle_state(http::Response& resp) {
   num("revenue_usd", static_cast<double>(st.revenue_micros.value()) / 1e6);
   num("needed_programmatic", static_cast<double>(needed_programmatic_.value()));
   num("cache_hits", static_cast<double>(cache_hits_.value()));
+  num("replicated_out", static_cast<double>(replicated_out_.value()));
+  num("replicated_in", static_cast<double>(replicated_in_.value()));
+  num("replication_failures", static_cast<double>(replication_failures_.value()));
+  {
+    auto lag = replication_lag_ns_.snapshot();
+    num("replication_lag_p50_ms", lag.count ? static_cast<double>(lag.quantile(0.5)) / 1e6 : 0);
+    num("replication_lag_p99_ms", lag.count ? static_cast<double>(lag.quantile(0.99)) / 1e6 : 0);
+  }
   num("pool_hits", static_cast<double>(pool_hits_.value()));
   num("replans", static_cast<double>(replans_.value()));
   num("replan_bundles", static_cast<double>(replan_bundles_.value()));

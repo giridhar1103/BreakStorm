@@ -61,6 +61,13 @@ struct ServiceOptions {
   uint64_t world_seed = 7;
   // Where the model checkpoint lives. Loaded at start, saved every minute.
   std::string state_dir;
+  // Cluster: other engines serving the same viewers. Each node sends the
+  // exposures it records (and holdout ghosts) to every peer every
+  // replicate_ms, so frequency caps hold whichever node a viewer lands on.
+  std::string node = "a";
+  std::vector<std::pair<std::string, int>> peers;
+  std::string cluster_token;  // shared secret on the internal exposure route
+  int replicate_ms = 10;
 };
 
 class Service {
@@ -71,6 +78,8 @@ class Service {
   void attach(http::Server* server) { server_ = server; }
   // Once the server runs: a one-second tick on worker 0 for pacing and the time series.
   void start_ticker();
+  // Starts sending exposures to peers (no-op without peers).
+  void start_replication();
   void handle(const http::Request& req, http::Response& resp);
 
   Engine& engine() { return engine_; }
@@ -141,6 +150,20 @@ class Service {
     uint32_t not_before = 0;
     uint32_t expires = 0;
   };
+
+  // Exposure replication between nodes.
+  struct ExposureRec {
+    uint64_t household = 0;
+    uint32_t campaign = 0, creative = 0, ts = 0;
+  };
+  void flush_exposures();
+  void handle_exposures(const http::Request& req, http::Response& resp);
+  std::mutex outbox_mu_;
+  std::vector<ExposureRec> outbox_;
+  metrics::Counter replicated_out_;
+  metrics::Counter replicated_in_;
+  metrics::Counter replication_failures_;
+  metrics::Histogram replication_lag_ns_;
 
   struct BuyPlan {
     std::vector<std::pair<Cohort, int>> per_cohort;
