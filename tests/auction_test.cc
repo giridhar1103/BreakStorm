@@ -335,3 +335,51 @@ TEST(first_price_bidders_learn_to_shade_online) {
   eng.tick(now + 1);
   for (uint32_t c = 0; c < 4; ++c) CHECK_EQ(eng.shade(c), 1.0f);
 }
+
+TEST(holdout_households_never_see_the_campaign_and_leave_a_ghost) {
+  std::string j = R"({"version":"t","policy":{"creative_cooldown_s":0},
+    "advertisers":[{"id":"a","category":"auto"},{"id":"b","category":"beer"}],
+    "campaigns":[
+      {"id":"big","advertiser":"a","bid_type":"cpm","cpm":60,"creatives":[{"id":"b1","duration":30}]},
+      {"id":"small","advertiser":"b","bid_type":"cpm","cpm":20,"creatives":[{"id":"s1","duration":30}]}],
+    "house":[]})";
+  std::string err;
+  auto cat = bs::Catalog::load_json(j, &err);
+  bs::EngineOptions o;
+  o.holdout = 0.2;
+  bs::Engine eng(cat, o);
+  bs::PodRequest r;
+  r.request_id = "t";
+  r.pod_dur_s = 30;
+  r.max_slots = 1;
+  int held = 0, ghosts = 0, total = 2000;
+  for (int h = 1; h <= total; ++h) {
+    r.household = 0x1234567ull * static_cast<uint64_t>(h);
+    auto d = eng.decide(r, 100000 + static_cast<uint32_t>(h));
+    const bool out = eng.held_out(r.household, 0);
+    held += out;
+    if (out && eng.held_out(r.household, 1)) {  // held out of both: nothing paid can run
+      CHECK(d.slots.empty() || d.slots[0].source != bs::SlotSource::Direct);
+      ++ghosts;
+      continue;
+    }
+    CHECK_EQ(d.slots.size(), 1u);
+    if (out) {
+      CHECK_EQ(d.slots[0].campaign, 1u);    // the runner-up took the slot
+      CHECK_EQ(d.ghosts.size(), 1u);         // and the would-be spot was logged
+      CHECK_EQ(d.ghosts[0].campaign, 0u);
+      ++ghosts;
+    } else {
+      CHECK_EQ(d.slots[0].campaign, 0u);
+      CHECK(d.ghosts.empty());
+    }
+  }
+  CHECK(held > total * 0.17 && held < total * 0.23);  // about 20%
+  CHECK_EQ(ghosts, held);
+  eng.set_holdout(0);
+  r.household = 0x1234567ull;
+  for (int h = 1; h <= 50; ++h) {
+    r.household = 0x1234567ull * static_cast<uint64_t>(h);
+    CHECK(eng.decide(r, 200000 + static_cast<uint32_t>(h)).ghosts.empty());
+  }
+}
