@@ -61,8 +61,8 @@ replay (`tools/storm.py`) the share of short pods rose between planning and
 the break, because viewers kept using up sponsor caps in the meantime, and a
 margin of 1.15 let the cache run dry with about two seconds of the break left.
 Unused bundles expire and cost little; running dry mid-break costs slates. A
-better fix than a bigger margin would be to plan again a few seconds before
-the break with fresh replay data.
+better fix than a bigger margin is to plan again a few seconds before the
+break with fresh replay data, which the server now does (see below).
 
 ## The audience forecast
 
@@ -88,7 +88,58 @@ cohorts, is the larger uncertainty. Even with a perfect audience forecast,
 about 30% of bundles went unused at a margin of 1.25, almost all of it from
 the per-cohort split: small cohorts get rounded up, and the replay sample
 does not match each break's audience exactly. Pooling bundles across cohorts
-with similar prices would cut that more than a better forecast would.
+cuts that more than a better forecast would (see below).
+
+## Pooling the buy, and a second look
+
+![pooling](figures/prefetch_pooling.png)
+
+The 30% of unused bundles above came almost entirely from splitting the buy
+between about a hundred cohorts on a 400-viewer replay sample. Pooling splits
+the buy differently: cohorts common enough in the replay (at least 2.5% of
+it) get the base forecast, rounded down; everything else, and the whole
+safety margin, goes into one pool of untargeted bundles that any viewer can
+draw from when their own cohort runs out. Untargeted demand pays less (the
+demand simulator adds 8% per audience segment), so this trades price for
+coverage. Re-planning repeats the replay 5 seconds before the break with the
+latest audience report, after buying 85% of the first plan early, and tops
+up whatever is short; bundles still queued or in flight count as bought.
+
+Whole-game simulation, bidders capped at 25,000 calls per second, two games:
+
+| Policy | Paid fill | Bundles unused | Revenue | Live calls |
+|--------|----------:|---------------:|--------:|-----------:|
+| Per cohort, 1.25x (before) | 97.9% | 30.6% | baseline | 2,110 |
+| Per cohort, 85% early + re-plan | 97.9% | 28.2% | 0.0% | 1,020 |
+| Pool the margin, 1.25x | 97.9% | 20.0% | -0.5% | 22 |
+| Pool small cohorts too, 1.1x | 97.9% | 9.7% | -1.8% | 19 |
+| Pool small cohorts, 1.1x, 85% early + re-plan | 97.9% | 8.9% | -1.8% | 6 |
+| Pool most cohorts, 1.05x | 97.9% | 5.7% | -2.2% | 10 |
+
+In the simulation nothing happens between planning and the break, so a
+re-plan can only add a second sample; the cheaper pool bundles cost up to
+2% of revenue. The HTTP break storm replay (`tools/storm.py`, real server,
+real demand simulator, 12 second lead) is where the second look pays,
+because viewers keep using up sponsor caps between the plan and the break:
+
+| During the break | Live calls only | Per cohort (before) | Pooled | Pooled + re-plan |
+|------------------|----------------:|--------------------:|-------:|-----------------:|
+| Paid fill | 19.9% | 85.0% | 90.9% | 92.5% |
+| Revenue per 1,000 pods | $35.33 | $119.32 | $123.54 | $125.48 |
+| Live bid calls | 9,674 | 2,624 | 782 | 0 |
+| Bundles bought / unused | | 20,181 / 1,849 | 19,583 / 47 | 22,377 / 503 |
+| Worst p99 | 352 ms | 386 ms | 285 ms | 268 ms |
+
+Pooling with a re-plan filled 7.5 points more of the break than the
+per-cohort buy, made no live calls at all, wasted 2.2% of what it bought
+instead of 9.2%, and raised revenue by 5.2% even though pool bundles are
+cheaper. Both are now the server's defaults (`prefetch_pool`,
+`prefetch_replan_s` in `/v1/admin/config`).
+
+The first version of the re-plan counted only bundles already in the cache.
+Bundles still queued or in flight looked missing, so it bought them twice
+(28,000 bundles, 6,300 unused) and the extra calls competed with viewers for
+CPU during the break; counting pending bundles fixed it.
 
 ## Second price or first price?
 

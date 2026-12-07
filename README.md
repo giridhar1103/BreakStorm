@@ -18,6 +18,7 @@ operate it without ever changing production on its own.
 | Auction | CPM, CPC and target CPA bids, VCG prices | matches textbook VCG on every case in a randomized test |
 | Prefetch | Buys demand ahead of a break from live viewer counts | paid fill during a break storm 20% to 86% |
 | Pacing | Spend-rate throttle per campaign | no campaign stuck at the floor; overspenders throttled within seconds |
+| Prefetch pooling and re-plan | Untargeted pool for small cohorts and the safety margin, second replay 5 s before the break | storm fill 85.0% to 92.5% with zero live calls; unused bundles 9.2% to 2.2%; revenue +5.2% |
 | Incrementality | Ghost-ad holdouts per campaign in the live engine, lift with 95% intervals checked against hidden truth | last-touch over-credits ads 2.6x; intervals hold the truth 92 to 98% of the time; a 10% holdout costs 1.4% revenue |
 | Ranking models | Production FTRL against a DCN-v2 network, offline A/B with ground truth | FTRL kept 94.4% of oracle value against 82.1% for the tuned DCN, and trains 27x faster |
 | Auction formats | VCG or first price, switchable while serving, with per-campaign bid shading learned online | naive first price overcharges by 81%; learned shading lands within 3% of VCG revenue |
@@ -119,6 +120,14 @@ when the break needed about 80%. Bids are bought in bulk calls of 20 breaks,
 spread over the warning, and cannot be used before the break starts. When the
 bid queue is already full, new live calls are skipped instead of piling on.
 
+Common cohorts get the base forecast; small cohorts and the whole safety
+margin go into one untargeted pool any viewer can use. Five seconds before
+the break the server replays again with the latest report and tops up what
+is short, counting bundles still in flight. Against the per-cohort buy in
+the same replay that took paid fill during the break from 85.0% to 92.5%,
+live bid calls from 2,624 to 0 and unused bundles from 9.2% to 2.2%
+([details](docs/analysis.md#pooling-the-buy-and-a-second-look)).
+
 ## Response model
 
 FTRL-Proximal logistic regression (McMahan et al., "Ad Click Prediction: a
@@ -190,6 +199,9 @@ Python), used to simulate whole games on the real decision code.
   bidding live only needed about 400,000 to match it.
 - With short bidder capacity, fill stops improving at a buying margin of
   about 1.1 to 1.2 while unused bundles keep growing.
+- Pooling the prefetch buy across cohorts and re-planning 5 seconds before
+  the break raised break-storm fill from 85.0% to 92.5% with zero live bid
+  calls, cut unused bundles from 9.2% to 2.2%, and raised revenue 5.2%.
 - Ghost-ad holdouts measure what the ads really cause: last-touch attribution
   credited them with 2.6 times the conversions they caused, and the
   per-campaign 95% intervals held the hidden true lift 92 to 98% of the time.
@@ -239,7 +251,7 @@ loop, built so the agent can never change production on its own:
   failures.
 - **Load generator:** open loop, latency measured from when each request was
   due, so a slow server cannot hide behind lower load.
-- **Tests:** 53 C++ tests (including brute-force checks for the solver and
+- **Tests:** 54 C++ tests (including brute-force checks for the solver and
   VCG), 9 Python tests, 5 end to end agent tests. CI builds and tests plain
   and under ASan and UBSan on every push.
 
