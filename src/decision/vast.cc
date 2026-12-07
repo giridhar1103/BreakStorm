@@ -185,6 +185,8 @@ void render_json(const Catalog& cat, const PodRequest& req, const Decision& d, s
       out += ",\"bid_type\":";
       append_quoted(out, bid_type_name(s.bid_type));
       if (s.source == SlotSource::Direct) {
+        out += ",\"campaign\":";
+        append_quoted(out, cat.campaigns[s.campaign].id);
         out += ",\"response\":";
         append_number(out, std::round(static_cast<double>(s.response) * 1e5) / 1e5);
       }

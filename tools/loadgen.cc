@@ -56,6 +56,7 @@ struct Options {
   int pod = 120;
   std::string event = "evt-nfl-sun-late";
   double deadline_ms = 500;  // a player or stitcher gives up after this and shows a slate
+  std::string dump;          // write "t household campaign creative" for every direct spot served
 };
 
 // Piecewise-linear rate in requests per second over time in seconds.
@@ -83,7 +84,16 @@ struct Shared {
   std::atomic<uint64_t> paid_s{0}, slate_s{0}, pod_s{0}, late{0}, window_late{0}, revenue_micros{0};
   std::atomic<uint64_t> w_paid{0}, w_pod{0}, w_slate{0}, w_revenue{0};  // per-second window
   std::atomic<bool> stop{false};
+  std::mutex dump_mu;
+  std::string dump;
 };
+
+std::string household_of(const std::string& body) {
+  size_t p = body.find("\"user\":{\"id\":\"");
+  if (p == std::string::npos) return "";
+  p += 15;
+  return body.substr(p, body.find('"', p) - p);
+}
 
 std::vector<std::string> build_bodies(const Options& o, int n) {
   const char* segs[] = {"sports_fan", "nfl_fan", "auto_intender", "age_25_54", "hhi_100k_plus", "gamer",
@@ -110,6 +120,7 @@ std::vector<std::string> build_bodies(const Options& o, int n) {
 }
 
 struct LConn {
+  size_t body = 0;
   int fd = -1;
   bool busy = false;
   uint64_t due_ns = 0;
@@ -177,7 +188,8 @@ void worker(const Options& o, const Curve& curve, double share, const std::vecto
 
   auto send_on = [&](size_t ci, uint64_t due) {
     LConn& c = conns[ci];
-    const std::string& b = bodies[rng() % bodies.size()];
+    c.body = rng() % bodies.size();
+    const std::string& b = bodies[c.body];
     c.out = "POST /v1/pod?format=json HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: " +
             std::to_string(b.size()) + "\r\n\r\n" + b;
     c.off = 0;
@@ -236,6 +248,20 @@ void worker(const Options& o, const Curve& curve, double share, const std::vecto
         sh.window.record(lat);
         bs::json::Value v;
         if (bs::json::parse(body, v)) {
+          if (!o.dump.empty()) {
+            std::string lines;
+            const std::string hh = household_of(bodies[c.body]);
+            const double t = static_cast<double>(now_ns() - start_ns) / 1e9;
+            for (const auto& sl : v["slots"].items()) {
+              if (sl["source"].as_string() != "direct") continue;
+              lines += std::to_string(t) + " " + hh + " " + std::string(sl["campaign"].as_string()) + " " +
+                       std::string(sl["creative"].as_string()) + "\n";
+            }
+            if (!lines.empty()) {
+              std::lock_guard<std::mutex> lock(sh.dump_mu);
+              sh.dump += lines;
+            }
+          }
           auto pod = static_cast<uint64_t>(v["pod_s"].as_int());
           sh.pod_s.fetch_add(pod, std::memory_order_relaxed);
           sh.w_pod.fetch_add(pod, std::memory_order_relaxed);
@@ -300,6 +326,7 @@ int main(int argc, char** argv) {
     else if (a == "--duration") o.duration = std::atof(v);
     else if (a == "--curve") o.curve = v;
     else if (a == "--json") o.json_out = v;
+    else if (a == "--dump") o.dump = v;
     else if (a == "--households") o.households = std::atoi(v);
     else if (a == "--pod") o.pod = std::atoi(v);
     else if (a == "--event") o.event = v;
@@ -369,6 +396,13 @@ int main(int argc, char** argv) {
                 100.0 * static_cast<double>(sh.paid_s.load()) / pod, 100.0 * static_cast<double>(sh.slate_s.load()) / pod,
                 static_cast<unsigned long long>(sh.late.load()),
                 static_cast<double>(sh.revenue_micros.load()) / 1e6 / static_cast<double>(std::max<uint64_t>(1, sh.ok.load())));
+  }
+
+  if (!o.dump.empty()) {
+    if (FILE* f = std::fopen(o.dump.c_str(), "w")) {
+      std::fwrite(sh.dump.data(), 1, sh.dump.size(), f);
+      std::fclose(f);
+    }
   }
 
   if (!o.json_out.empty()) {
