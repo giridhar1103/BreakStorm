@@ -35,6 +35,7 @@ const VERDICT: Record<Verdict, { label: string; tone: "good" | "accent" | "warn"
   budget: { label: "budget", tone: "bad", why: () => "today's budget is spent" },
   frequency_cap: { label: "freq cap", tone: "violet", why: () => "this household already hit the campaign's frequency cap" },
   creative_cooldown: { label: "cooldown", tone: "violet", why: () => "this creative ran for this household recently" },
+  holdout: { label: "holdout", tone: "accent", why: () => "would have won, but this household is in the campaign's holdout group, kept unexposed to measure lift" },
   duration: { label: "length", tone: "muted", why: () => "its length is not allowed in this break" },
 };
 

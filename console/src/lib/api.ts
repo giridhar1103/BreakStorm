@@ -26,7 +26,7 @@ export type PacingRow = {
 
 export type Verdict =
   | "won" | "not_in_best_pod" | "outranked" | "below_floor" | "wrong_event" | "audience" | "market" | "budget"
-  | "frequency_cap" | "creative_cooldown" | "duration";
+  | "frequency_cap" | "creative_cooldown" | "duration" | "holdout";
 
 export type ExplainRow = {
   campaign: string; advertiser: string; category: string; bid_type: string; bid: number; creative: string;
@@ -39,6 +39,7 @@ export type CampaignRow = {
   id: string; advertiser: string; category: string; bid_type: "fixed" | "cpm" | "cpc" | "cpa"; bid: number;
   budget: number; spent: number; impressions: number; responses: number; pace: number; shade: number; surplus: number;
   cap: number; cap_window_s: number;
+  lift: { exposed: number; exposed_conv: number; ghosts: number; ghost_conv: number; share?: number; lo?: number; hi?: number; true_share?: number };
   targets: string[]; markets: number[]; event: string;
 };
 
@@ -71,7 +72,8 @@ export const api = {
   model: () => get<ModelHealth>("v1/model"),
   pacing: () => get<{ flight_s: number; flight_started: number; flights_completed: number; now: number; rows: PacingRow[] }>("v1/pacing"),
   catalog: () => get<Catalog>("v1/catalog"),
-  campaigns: () => get<{ auction: "vcg" | "first_price"; bid_shading: boolean; flight_s: number; flight_frac: number; campaigns: CampaignRow[] }>("v1/campaigns"),
+  campaigns: () => get<{ auction: "vcg" | "first_price"; bid_shading: boolean; holdout: number;
+    lift: { incremental_conversions: number; attributed_conversions: number; share: number | null; true_share: number | null }; flight_s: number; flight_frac: number; campaigns: CampaignRow[] }>("v1/campaigns"),
   explain: (req: unknown) => post<Explanation>("v1/explain", req),
   static: <T,>(name: string) => get<T>(name),
 };

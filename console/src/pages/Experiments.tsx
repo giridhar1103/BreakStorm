@@ -156,6 +156,77 @@ function RankingCard() {
   );
 }
 
+type Lift = {
+  seeds: number;
+  breaks_per_run: number;
+  holdouts: { holdout: number; revenue_vs_none_pct: number; ghost_share_pct: number; campaigns_scored: number; detected: number;
+    median_half_width: number | null; coverage_pct: number | null; pooled_truth: number; attribution_overcredit: number }[];
+  example: { campaign: number; share: number; lo: number; hi: number; truth: number }[];
+};
+
+function LiftCard() {
+  const { data } = useOnce(() => api.static<Lift>("lift.json"));
+  if (!data) return null;
+  const rows = data.holdouts.filter((r) => r.holdout > 0);
+  const ex = [...data.example].sort((a, b) => a.truth - b.truth);
+  const clip = (v: number) => Math.max(-0.5, Math.min(1, v));
+  const y = (v: number) => 8 + (1 - (clip(v) + 0.5) / 1.5) * 144;
+  const w = 460, step = (w - 30) / Math.max(1, ex.length);
+  return (
+    <Card
+      className="mt-4"
+      title="Did the ads cause the conversions?"
+      subtitle={`ghost-ad holdouts on the real engine, ${fmt.int(data.breaks_per_run)} breaks per run, median of ${data.seeds} seeds`}
+    >
+      <div className="grid gap-6 lg:grid-cols-[1.1fr_1fr]">
+        <div>
+          <svg viewBox={`0 0 ${w} 165`} className="w-full" role="img" aria-label="Measured lift with 95% intervals against the true lift, per campaign">
+            {[0, 0.5, 1].map((t) => (
+              <g key={t}>
+                <line x1={24} x2={w} y1={y(t)} y2={y(t)} stroke="var(--line)" strokeWidth={0.6} />
+                <text x={0} y={y(t) + 3} fontSize={9} fill="var(--faint)">{t * 100}%</text>
+              </g>
+            ))}
+            {ex.map((e, i) => {
+              const x = 30 + i * step + step / 2;
+              return (
+                <g key={e.campaign}>
+                  <line x1={x} x2={x} y1={y(e.hi)} y2={y(e.lo)} stroke="var(--accent)" strokeOpacity={0.35} strokeWidth={3} strokeLinecap="round" />
+                  <circle cx={x} cy={y(e.share)} r={2.6} fill="var(--accent)" />
+                  <line x1={x - 4} x2={x + 4} y1={y(e.truth)} y2={y(e.truth)} stroke="var(--ink)" strokeWidth={1.6} />
+                </g>
+              );
+            })}
+          </svg>
+          <div className="mt-1 text-[11px] text-faint">each campaign at a 10% holdout: dot and bar are the estimate and its 95% interval, the dash is the hidden truth</div>
+        </div>
+        <div>
+          <table className="w-full text-sm">
+            <thead className="text-xs text-faint">
+              <tr className="border-b border-line"><th className="py-2 text-left font-medium">Holdout</th><th className="py-2 text-right font-medium">Revenue</th><th className="py-2 text-right font-medium">± lift</th><th className="py-2 text-right font-medium">Holds truth</th></tr>
+            </thead>
+            <tbody>
+              {rows.map((r) => (
+                <tr key={r.holdout} className="border-b border-line/60">
+                  <td className="num py-2.5 text-muted">{fmt.pct(r.holdout * 100, 0)}</td>
+                  <td className="num py-2.5 text-right text-ink">{fmt.pct(r.revenue_vs_none_pct, 1)}</td>
+                  <td className="num py-2.5 text-right text-ink">{r.median_half_width == null ? "n/a" : `${(r.median_half_width * 100).toFixed(0)} pts`}</td>
+                  <td className="num py-2.5 text-right text-ink">{r.coverage_pct == null ? "n/a" : fmt.pct(r.coverage_pct, 0)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <p className="mt-3 text-xs leading-relaxed text-muted">
+            Last-touch attribution would credit the ads with {data.holdouts[0].attribution_overcredit.toFixed(1)}x the conversions they actually
+            cause: only {fmt.pct(data.holdouts[0].pooled_truth * 100, 0)} would not have happened anyway. A bigger holdout narrows the interval
+            roughly with the square root of its size, and costs revenue because the runner-up is usually worth less than the spot it replaces.
+          </p>
+        </div>
+      </div>
+    </Card>
+  );
+}
+
 const METHOD: Record<string, string> = { oracle: "perfect forecast", holt: "Holt's linear method", last: "latest report as is" };
 
 export default function Experiments() {
@@ -204,6 +275,7 @@ export default function Experiments() {
       </div>
       <AuctionFormatCard />
       <RankingCard />
+      <LiftCard />
       <div className="mt-4 grid gap-4 lg:grid-cols-2">
         <Card title="Audience forecast backtest" subtitle="Holt's linear method on the concurrent-streams reports, 8 games">
           <table className="w-full text-sm">

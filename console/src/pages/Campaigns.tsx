@@ -99,6 +99,24 @@ export default function Campaigns() {
         </div>
       )}
 
+      {data && data.holdout > 0 && (
+        <div className="mt-3 grid gap-3 rounded-2xl border border-line bg-panel px-4 py-3 sm:grid-cols-[auto_1fr] sm:items-center">
+          <div>
+            <div className="text-[11px] uppercase tracking-[0.08em] text-faint">Caused by the ads</div>
+            <div className="num text-2xl text-ink">{data.lift.share == null ? "measuring" : fmt.pct(data.lift.share * 100, 0)}</div>
+          </div>
+          <p className="text-xs leading-relaxed text-muted">
+            {fmt.pct(data.holdout * 100, 0)} of households are held out of each campaign. When one would have seen an ad, the engine
+            serves the runner-up and logs a ghost, so conversions among people who saw the ad can be compared with people who would have.
+            {data.lift.share != null && data.lift.attributed_conversions > 0 && (
+              <> Of {fmt.int(data.lift.attributed_conversions)} conversions that last-touch attribution would credit to ads, about{" "}
+                <span className="num text-ink">{fmt.int(Math.max(0, data.lift.incremental_conversions))}</span> happened because of them.</>
+            )}
+            {data.lift.true_share != null && <> The simulation's hidden true share is <span className="num text-ink">{fmt.pct(data.lift.true_share * 100, 0)}</span>.</>}
+          </p>
+        </div>
+      )}
+
       <div className="mt-3 rounded-2xl border border-line bg-panel px-4 py-3">
         <div className="mb-1.5 flex flex-wrap justify-between gap-2 text-xs">
           <span className="text-muted">Today <span className="text-faint">(a day is compressed to {Math.round((data?.flight_s ?? 3600) / 60)} minutes in this demo; budgets reset when it ends)</span></span>
@@ -270,6 +288,32 @@ function Drawer({ c, frac, spend, onClose }: { c: CampaignRow; frac: number; spe
         {c.bid_type !== "fixed" && c.shade < 1 && (
           <div className="mt-4 rounded-xl border border-warn/30 bg-warn/[0.06] p-3 text-xs leading-relaxed text-muted">
             First-price auction: this campaign has learned to bid <span className="num text-ink">{(c.shade * 100).toFixed(0)}%</span> of its value, keeping <span className="num text-good">{fmt.usd(c.surplus)}</span> of value today that a full bid would have handed over.
+          </div>
+        )}
+
+        {c.lift.ghosts > 0 && (
+          <div className="mt-4 rounded-xl border border-line p-3 text-xs leading-relaxed text-muted">
+            <div className="mb-2 text-[11px] uppercase tracking-[0.08em] text-faint">Incrementality (holdout)</div>
+            <div className="num mb-2 grid grid-cols-2 gap-2">
+              <div>saw the ad: <span className="text-ink">{fmt.int(c.lift.exposed_conv)}</span> / {fmt.int(c.lift.exposed)} converted</div>
+              <div>held out: <span className="text-ink">{fmt.int(c.lift.ghost_conv)}</span> / {fmt.int(c.lift.ghosts)} converted</div>
+            </div>
+            {c.lift.share != null && c.lift.lo != null && c.lift.hi != null ? (
+              <>
+                <div className="relative mb-1 h-2 rounded-full bg-line/40">
+                  <div className="absolute h-full rounded-full bg-accent/40" style={{ left: `${Math.max(0, c.lift.lo) * 100}%`, width: `${(Math.min(1, c.lift.hi) - Math.max(0, c.lift.lo)) * 100}%` }} />
+                  <div className="absolute top-[-2px] h-3 w-0.5 bg-accent" style={{ left: `${Math.min(1, Math.max(0, c.lift.share)) * 100}%` }} />
+                  {c.lift.true_share != null && <div className="absolute top-[-3px] h-3.5 w-0.5 bg-ink" style={{ left: `${c.lift.true_share * 100}%` }} title="true share" />}
+                </div>
+                <p>
+                  About <span className="num text-ink">{fmt.pct(c.lift.share * 100, 0)}</span> of this campaign's conversions are caused by the ad
+                  (95% interval {fmt.pct(Math.max(-1, c.lift.lo) * 100, 0)} to {fmt.pct(c.lift.hi * 100, 0)}
+                  {c.lift.true_share != null && <>, true value in the simulation {fmt.pct(c.lift.true_share * 100, 0)}</>}).
+                </p>
+              </>
+            ) : (
+              <p>Not enough conversions in the holdout yet for an estimate.</p>
+            )}
           </div>
         )}
 
