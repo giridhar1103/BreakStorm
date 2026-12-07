@@ -59,8 +59,17 @@ struct PodSlot {
   int sequence = 0;           // 1-based position in the break
 };
 
+// A spot that would have run but did not, because this household is in the
+// campaign's holdout group. Logged so the holdout can be compared with exactly
+// the viewers who would have been reached (ghost ads).
+struct Ghost {
+  uint32_t campaign = 0;
+  uint32_t creative = 0;
+};
+
 struct Decision {
   std::vector<PodSlot> slots;
+  std::vector<Ghost> ghosts;
   int pod_s = 0;
   int paid_s = 0;   // direct plus programmatic
   int prog_s = 0;
@@ -77,7 +86,7 @@ struct Decision {
 
 // Why a creative did or did not make it into the pod.
 enum class Verdict : uint8_t {
-  Won, Outranked, NotChosen, Event, Audience, Market, Budget, FreqCap, Cooldown, Duration, BelowFloor,
+  Won, Outranked, NotChosen, Event, Audience, Market, Budget, FreqCap, Cooldown, Duration, BelowFloor, Holdout,
 };
 const char* verdict_name(Verdict v);
 
@@ -103,6 +112,7 @@ struct EngineOptions {
   size_t freq_capacity = 200000;  // household slots
   FtrlOptions model;
   bool vcg = true;  // false: auction winners pay their own value (first price)
+  double holdout = 0;  // share of households held out of each campaign, for lift measurement
 };
 
 struct EngineStats {
@@ -122,6 +132,7 @@ struct EngineStats {
   metrics::Counter separation_violations;
   metrics::Counter learned;
   metrics::Counter responses;
+  metrics::Counter ghosts;
   metrics::Histogram decide_ns;
 };
 
@@ -131,6 +142,16 @@ struct CampaignStats {
   uint64_t responses = 0;
   int64_t spent_micros = 0;
   float pace = 1;
+};
+
+// Incrementality for one campaign since measurement started: conversions
+// among viewers who saw it, and among held-out viewers who would have.
+struct LiftStats {
+  uint64_t exposed = 0, exposed_conv = 0;
+  uint64_t ghosts = 0, ghost_conv = 0;
+  // Simulation only: expected incremental and total conversions over the
+  // exposed opportunities, for checking the estimate against the truth.
+  double true_incremental = 0, true_total = 0;
 };
 
 struct PacingRow {
@@ -198,6 +219,17 @@ class Engine {
   void set_learn_shading(bool on) { learn_shading_.store(on, std::memory_order_relaxed); }
   int64_t surplus_micros(uint32_t campaign) const { return surplus_[campaign].load(std::memory_order_relaxed); }
 
+  // Holdouts: a fixed share of households, chosen by hashing (household,
+  // campaign), never see that campaign. The pod is re-solved without it and
+  // the spot it would have taken is logged as a ghost.
+  double holdout() const { return holdout_bp_.load(std::memory_order_relaxed) / 10000.0; }
+  void set_holdout(double frac);
+  bool held_out(uint64_t household, uint32_t campaign) const;
+  // Feed back a conversion outcome for a spot that ran (exposed) or a ghost.
+  void record_outcome(uint32_t campaign, bool exposed, bool converted, double true_incremental = 0,
+                      double true_total = 0);
+  LiftStats lift(uint32_t campaign) const;
+
   int64_t spent_micros(uint32_t campaign) const { return spent_[campaign].load(std::memory_order_relaxed); }
   CampaignStats campaign_stats(uint32_t campaign) const;
 
@@ -248,6 +280,12 @@ class Engine {
   std::unique_ptr<std::atomic<int64_t>[]> surplus_;  // value minus price, this flight
   std::atomic<bool> vcg_{true};
   std::atomic<bool> learn_shading_{false};
+  std::atomic<uint32_t> holdout_bp_{0};  // basis points
+  struct LiftCell {
+    std::atomic<uint64_t> exposed{0}, exposed_conv{0}, ghosts{0}, ghost_conv{0};
+    std::atomic<uint64_t> true_incr_ppb{0}, true_total_ppb{0};  // parts per billion
+  };
+  std::unique_ptr<LiftCell[]> lift_;
   // Shading learner state, touched only by tick().
   static constexpr int kShadeArms = 7;
   std::vector<std::array<double, kShadeArms>> shade_q_;

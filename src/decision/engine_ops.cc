@@ -139,6 +139,46 @@ void Engine::learn(const PodRequest& req, const PodSlot& slot, bool responded, u
   }
 }
 
+void Engine::set_holdout(double frac) {
+  frac = frac < 0 ? 0 : (frac > 0.5 ? 0.5 : frac);
+  holdout_bp_.store(static_cast<uint32_t>(frac * 10000 + 0.5), std::memory_order_relaxed);
+}
+
+bool Engine::held_out(uint64_t household, uint32_t campaign) const {
+  const uint32_t bp = holdout_bp_.load(std::memory_order_relaxed);
+  if (!bp || !household) return false;
+  // Stable per (household, campaign), independent across campaigns, and
+  // unrelated to anything the ranking sees.
+  return mix64(household ^ mix64(0xB5AD4ECEDA1CE2A9ull + campaign)) % 10000 < bp;
+}
+
+void Engine::record_outcome(uint32_t campaign, bool exposed, bool converted, double true_incremental,
+                            double true_total) {
+  if (campaign >= catalog_->campaigns.size()) return;
+  LiftCell& c = lift_[campaign];
+  if (exposed) {
+    c.exposed.fetch_add(1, std::memory_order_relaxed);
+    if (converted) c.exposed_conv.fetch_add(1, std::memory_order_relaxed);
+    c.true_incr_ppb.fetch_add(static_cast<uint64_t>(true_incremental * 1e9), std::memory_order_relaxed);
+    c.true_total_ppb.fetch_add(static_cast<uint64_t>(true_total * 1e9), std::memory_order_relaxed);
+  } else {
+    c.ghosts.fetch_add(1, std::memory_order_relaxed);
+    if (converted) c.ghost_conv.fetch_add(1, std::memory_order_relaxed);
+  }
+}
+
+LiftStats Engine::lift(uint32_t campaign) const {
+  const LiftCell& c = lift_[campaign];
+  LiftStats s;
+  s.exposed = c.exposed.load(std::memory_order_relaxed);
+  s.exposed_conv = c.exposed_conv.load(std::memory_order_relaxed);
+  s.ghosts = c.ghosts.load(std::memory_order_relaxed);
+  s.ghost_conv = c.ghost_conv.load(std::memory_order_relaxed);
+  s.true_incremental = c.true_incr_ppb.load(std::memory_order_relaxed) / 1e9;
+  s.true_total = c.true_total_ppb.load(std::memory_order_relaxed) / 1e9;
+  return s;
+}
+
 CampaignStats Engine::campaign_stats(uint32_t campaign) const {
   CampaignStats s;
   s.impressions = impressions_[campaign].load(std::memory_order_relaxed);
@@ -308,6 +348,7 @@ void Engine::write_metrics(std::string& out) const {
                stats_.separation_violations.value());
   prom_counter(out, "bs_model_updates_total", "Outcomes the response model learned from", stats_.learned.value());
   prom_counter(out, "bs_responses_total", "Spots that got a response", stats_.responses.value());
+  prom_counter(out, "bs_ghosts_total", "Spots held back for a holdout group", stats_.ghosts.value());
   prom_gauge(out, "bs_freq_households", "Households held in the frequency store", static_cast<double>(freq_.occupied()));
   prom_counter(out, "bs_freq_evictions_total", "Households evicted from the frequency store", freq_.evictions());
   prom_latency_summary(out, "bs_decide_seconds", "Decision time inside the engine", stats_.decide_ns.snapshot());

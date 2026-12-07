@@ -34,6 +34,7 @@ struct ThreadScratch {
   std::vector<float> resp;            // predicted response, parallel to cands
   std::vector<Candidate> without;     // candidate set minus one campaign, for VCG
   std::vector<Candidate> runner;      // best spot from a different campaign, per bucket (parallel to cands)
+  std::vector<float> runner_resp;     // its predicted response
   std::vector<uint8_t> cap_count;     // exposures inside the cap window, per campaign
   std::vector<uint8_t> seen;          // recent exposures, per campaign (fatigue feature)
   std::vector<uint8_t> cooled;        // 1 when the creative is still cooling down
@@ -60,6 +61,7 @@ const char* verdict_name(Verdict v) {
     case Verdict::Cooldown: return "creative_cooldown";
     case Verdict::Duration: return "duration";
     case Verdict::BelowFloor: return "below_floor";
+    case Verdict::Holdout: return "holdout";
   }
   return "unknown";
 }
@@ -74,9 +76,11 @@ Engine::Engine(std::shared_ptr<const Catalog> catalog, EngineOptions opts)
       surplus_(new std::atomic<int64_t>[catalog_->campaigns.size()]),
       impressions_(new std::atomic<uint64_t>[catalog_->campaigns.size()]),
       responses_(new std::atomic<uint64_t>[catalog_->campaigns.size()]),
+      lift_(new LiftCell[catalog_->campaigns.size()]),
       house_(house_durations(*catalog_), catalog_->policy.max_pod_s),
       model_(opts.model) {
   vcg_.store(opts.vcg, std::memory_order_relaxed);
+  set_holdout(opts.holdout);
   const Catalog& cat = *catalog_;
   for (size_t i = 0; i < cat.campaigns.size(); ++i) {
     spent_[i].store(0, std::memory_order_relaxed);
@@ -221,6 +225,7 @@ Decision Engine::decide_impl(const PodRequest& req, uint32_t now, bool commit, E
   s.cands.clear();
   s.resp.clear();
   s.runner.clear();
+  s.runner_resp.clear();
   uint64_t skip_budget = 0, skip_cap = 0, skip_cool = 0;
   int scanned = 0;
   const double floor_micros_per_s = req.min_cpm_per_sec * 1000.0;
@@ -243,7 +248,7 @@ Decision Engine::decide_impl(const PodRequest& req, uint32_t now, bool commit, E
       // so the scan also pins down the runner-up from a different campaign.
       int64_t best_value = -1, second_value = -1;
       Candidate best{}, second{};
-      float best_resp = 0;
+      float best_resp = 0, second_resp = 0;
       if (ex) s.bucket_rows.clear();
       for (uint32_t i = begin; i < end; ++i) {
         const BucketItem& it = bucket_items_[i];
@@ -321,6 +326,7 @@ Decision Engine::decide_impl(const PodRequest& req, uint32_t now, bool commit, E
           if (best_value >= 0 && best.campaign != it.campaign) {
             second_value = best_value;
             second = best;
+            second_resp = best_resp;
           }
           best_value = value;
           best = cand;
@@ -328,12 +334,14 @@ Decision Engine::decide_impl(const PodRequest& req, uint32_t now, bool commit, E
         } else if (it.campaign != best.campaign && value > second_value) {
           second_value = value;
           second = cand;
+          second_resp = static_cast<float>(resp);
         }
       }
       if (best_value > 0) {
         s.cands.push_back(best);
         s.resp.push_back(best_resp);
         s.runner.push_back(second_value > 0 ? second : Candidate{0, UINT32_MAX, 0, 0, 0});
+        s.runner_resp.push_back(second_value > 0 ? second_resp : 0.0f);
         if (ex) {
           for (size_t r : s.bucket_rows) {
             if (ex->rows[r].creative == best.creative) {
@@ -352,6 +360,44 @@ Decision Engine::decide_impl(const PodRequest& req, uint32_t now, bool commit, E
 
   // 3. Solve.
   PodPlan plan = PodBuilder::solve(s.cands.data(), static_cast<int>(s.cands.size()), req.pod_dur_s, req.max_slots, s.pod);
+
+  // 3b. Holdouts. If a winner's campaign holds this household out, log the
+  // spot it would have taken (a ghost), hand every held-out bucket to its
+  // runner-up and solve again. Only pods that actually hit a holdout pay for
+  // the second solve.
+  if (holdout_bp_.load(std::memory_order_relaxed) && req.household) {
+    bool hit = false;
+    for (int k : plan.chosen) hit = hit || held_out(req.household, s.cands[static_cast<size_t>(k)].campaign);
+    if (hit) {
+      for (int k : plan.chosen) {
+        const Candidate& c = s.cands[static_cast<size_t>(k)];
+        if (held_out(req.household, c.campaign)) d.ghosts.push_back(Ghost{c.campaign, c.creative});
+      }
+      const Candidate none{0, UINT32_MAX, 0, 0, 0};
+      size_t w = 0;
+      for (size_t i = 0; i < s.cands.size(); ++i) {
+        Candidate c = s.cands[i], r = s.runner[i];
+        float cr = s.resp[i], rr = s.runner_resp[i];
+        if (r.campaign != UINT32_MAX && held_out(req.household, r.campaign)) r = none;
+        if (held_out(req.household, c.campaign)) {
+          if (r.campaign == UINT32_MAX) continue;
+          c = r;
+          cr = rr;
+          r = none;
+        }
+        s.cands[w] = c;
+        s.runner[w] = r;
+        s.resp[w] = cr;
+        s.runner_resp[w] = rr;
+        ++w;
+      }
+      s.cands.resize(w);
+      s.runner.resize(w);
+      s.resp.resize(w);
+      s.runner_resp.resize(w);
+      plan = PodBuilder::solve(s.cands.data(), static_cast<int>(s.cands.size()), req.pod_dur_s, req.max_slots, s.pod);
+    }
+  }
   const int64_t welfare = plan.revenue_micros;
 
   // 4. Prices. Fixed deals pay their CPM. Auction winners pay VCG: the drop in
@@ -444,8 +490,22 @@ Decision Engine::decide_impl(const PodRequest& req, uint32_t now, bool commit, E
   s.touched_cmp.clear();
   s.touched_cr.clear();
 
+  if (ex) {
+    for (const Ghost& g : d.ghosts) {
+      for (auto& r : ex->rows) {
+        if (r.creative == g.creative && r.verdict != Verdict::Won) r.verdict = Verdict::Holdout;
+      }
+    }
+  }
+
   for (const PodSlot& sl : d.slots) d.used_categories.push_back(sl.category);
   if (!commit) return d;
+  if (!d.ghosts.empty()) stats_.ghosts.add(d.ghosts.size());
+  // Ghosts count against frequency caps as if they had run, so the holdout
+  // group stays comparable with viewers who really saw the campaign.
+  for (const Ghost& g : d.ghosts) {
+    if (nfresh < 16) fresh[nfresh++] = Exposure{g.campaign, g.creative, now};
+  }
   if (req.household && nfresh > 0) freq_.record(req.household, fresh, nfresh);
   for (const PodSlot& sl : d.slots) impressions_[sl.campaign].fetch_add(1, std::memory_order_relaxed);
   if (skip_budget) stats_.skipped_budget.add(skip_budget);
