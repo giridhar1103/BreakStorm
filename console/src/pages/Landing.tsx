@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { ArrowRight, Brain, Check, Code2, Gauge, Gavel, Github, Globe, Layers, Linkedin, Megaphone, Radio, Sparkles, Users } from "lucide-react";
+import { ArrowRight, Play, X, Brain, Check, Code2, Gauge, Gavel, Github, Globe, Layers, Linkedin, Megaphone, Radio, Sparkles, Users } from "lucide-react";
 import { api, openrtb, type Explanation } from "../lib/api";
 import { usePoll } from "../lib/hooks";
 import { useCountUp } from "../lib/useCountUp";
@@ -64,10 +64,31 @@ function scrollTo(e: React.MouseEvent, id: string) {
   document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" });
 }
 
+function Walkthrough({ onClose }: { onClose: () => void }) {
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    window.addEventListener("keydown", key);
+    return () => window.removeEventListener("keydown", key);
+  }, [onClose]);
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-label="Walkthrough video">
+      <button aria-label="Close" className="absolute inset-0 bg-black/75" onClick={onClose} />
+      <div className="relative w-full max-w-5xl overflow-hidden rounded-2xl border border-white/10 bg-black shadow-2xl">
+        <button onClick={onClose} aria-label="Close video" className="absolute right-3 top-3 z-10 rounded-full bg-black/60 p-1.5 text-white/80 hover:text-white">
+          <X className="h-5 w-5" />
+        </button>
+        <video src="walkthrough.mp4" poster="og.png" controls autoPlay playsInline className="aspect-video w-full" />
+      </div>
+    </div>
+  );
+}
+
 function Hero() {
   const { data: state } = usePoll(api.state, 5000);
+  const [video, setVideo] = useState(false);
   return (
     <section className="relative">
+      {video && <Walkthrough onClose={() => setVideo(false)} />}
       <div aria-hidden className="grid-bg pointer-events-none absolute inset-0" />
       <div aria-hidden className="pointer-events-none absolute left-1/2 top-[-180px] h-[480px] w-[900px] -translate-x-1/2 rounded-full bg-accent/20 blur-[120px]" />
       <div className="relative mx-auto max-w-6xl px-5 pb-16 pt-16 text-center sm:pt-24">
@@ -95,6 +116,9 @@ function Hero() {
           <a href="#/auction" className="inline-flex items-center gap-2 rounded-xl border border-white/10 bg-white/[0.03] px-5 py-3 text-sm text-ink hover:bg-white/[0.06]">
             Run an auction yourself
           </a>
+          <button onClick={() => setVideo(true)} className="inline-flex items-center gap-2 rounded-xl border border-white/10 bg-white/[0.03] px-5 py-3 text-sm text-ink hover:bg-white/[0.06]">
+            <Play className="h-4 w-4" /> Watch the 2 minute tour
+          </button>
         </div>
         <div className="rise mt-14" style={{ animationDelay: "320ms" }}>
           <LiveBreak />
