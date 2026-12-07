@@ -69,9 +69,19 @@ void Service::simulate(const PodRequest& req, const Decision& d, uint32_t now) {
   const int daypart = daypart_of(now);
   for (const PodSlot& slot : d.slots) {
     if (slot.source != SlotSource::Direct) continue;
-    const double rate = world_->response_rate(req.segments, req.metro, daypart, req.live, slot.campaign, slot.creative,
-                                              slot.exposures, slot.sequence);
-    engine_.learn(req, slot, world_->respond(rate, rng), now);
+    // A viewer who saw the ad converts organically or because of it.
+    const double organic = world_->organic_rate(req.segments, req.metro, daypart, req.live, slot.campaign, slot.creative);
+    const double incremental = world_->incremental_rate(req.segments, req.metro, daypart, req.live, slot.campaign,
+                                                        slot.creative, slot.exposures, slot.sequence);
+    const double rate = std::min(0.5, organic + incremental);
+    const bool converted = world_->respond(rate, rng);
+    engine_.learn(req, slot, converted, now);
+    engine_.record_outcome(slot.campaign, true, converted, incremental, rate);
+  }
+  // Held-out viewers who would have seen an ad can still convert on their own.
+  for (const Ghost& g : d.ghosts) {
+    const double organic = world_->organic_rate(req.segments, req.metro, daypart, req.live, g.campaign, g.creative);
+    engine_.record_outcome(g.campaign, false, world_->respond(organic, rng));
   }
 }
 
@@ -512,6 +522,8 @@ void Service::write_config(std::string& b) const {
   b += engine_.vcg() ? "\"vcg\"" : "\"first_price\"";
   b += ",\"bid_shading\":";
   b += engine_.learn_shading() ? "true" : "false";
+  b += ",\"holdout\":";
+  json::append_number(b, engine_.holdout());
   b += "}";
 }
 
@@ -545,6 +557,11 @@ void Service::handle_admin_config(const http::Request& req, http::Response& resp
     return error_body(resp, 422, "auction must be vcg or first_price");
   }
   if (!bs.is_null() && !bs.is_bool()) return error_body(resp, 422, "bid_shading must be true or false");
+  const auto& ho = v["holdout"];
+  if (!ho.is_null() && (!ho.is_number() || ho.as_number() < 0 || ho.as_number() > 0.5)) {
+    return error_body(resp, 422, "holdout must be between 0 and 0.5");
+  }
+  if (!ho.is_null()) engine_.set_holdout(ho.as_number());
   if (!au.is_null()) engine_.set_vcg(au.as_string() == "vcg");
   if (!bs.is_null()) engine_.set_learn_shading(bs.as_bool());
   if (!sf.is_null()) safety_.store(sf.as_number());
@@ -863,8 +880,33 @@ void Service::handle_campaigns(http::Response& resp) {
   b += engine_.vcg() ? "\"vcg\"" : "\"first_price\"";
   b += ",\"bid_shading\":";
   b += engine_.learn_shading() ? "true" : "false";
+  b += ",\"holdout\":";
+  json::append_number(b, engine_.holdout());
   b += ",\"flight_s\":" + std::to_string(cat.policy.flight_s) + ",\"flight_frac\":";
   json::append_number(b, std::round(frac * 1000) / 1000);
+  // Pooled lift: each campaign's exposed conversions minus what its own holdout
+  // says would have happened anyway, over all exposed conversions.
+  double pool_incr = 0, pool_conv = 0, pool_true_incr = 0, pool_true_total = 0;
+  for (size_t i = 0; i < cat.campaigns.size(); ++i) {
+    const LiftStats l = engine_.lift(static_cast<uint32_t>(i));
+    pool_true_incr += l.true_incremental;
+    pool_true_total += l.true_total;
+    if (l.ghosts < 50 || l.exposed == 0) continue;
+    const double pc = static_cast<double>(l.ghost_conv) / static_cast<double>(l.ghosts);
+    pool_incr += static_cast<double>(l.exposed_conv) - pc * static_cast<double>(l.exposed);
+    pool_conv += static_cast<double>(l.exposed_conv);
+  }
+  b += ",\"lift\":{\"incremental_conversions\":";
+  json::append_number(b, std::round(pool_incr));
+  b += ",\"attributed_conversions\":";
+  json::append_number(b, pool_conv);
+  b += ",\"share\":";
+  if (pool_conv > 0) json::append_number(b, std::round(pool_incr / pool_conv * 1000) / 1000);
+  else b += "null";
+  b += ",\"true_share\":";
+  if (world_ && pool_true_total > 0) json::append_number(b, std::round(pool_true_incr / pool_true_total * 1000) / 1000);
+  else b += "null";
+  b += "}";
   b += ",\"campaigns\":[";
   for (size_t i = 0; i < cat.campaigns.size(); ++i) {
     const Campaign& c = cat.campaigns[i];
@@ -891,6 +933,31 @@ void Service::handle_campaigns(http::Response& resp) {
     b += ",\"surplus\":";
     json::append_number(b, std::round(static_cast<double>(engine_.surplus_micros(static_cast<uint32_t>(i))) / 1e4) / 100.0);
     b += ",\"cap\":" + std::to_string(c.cap_max) + ",\"cap_window_s\":" + std::to_string(c.cap_window_s);
+    {
+      // Lift = 1 - (holdout conversion rate / exposed conversion rate), with a
+      // 95% interval from the delta method on the log of the ratio.
+      const LiftStats l = engine_.lift(static_cast<uint32_t>(i));
+      b += ",\"lift\":{\"exposed\":" + std::to_string(l.exposed) + ",\"exposed_conv\":" + std::to_string(l.exposed_conv) +
+           ",\"ghosts\":" + std::to_string(l.ghosts) + ",\"ghost_conv\":" + std::to_string(l.ghost_conv);
+      if (l.exposed_conv > 0 && l.ghost_conv > 0) {
+        const double pt = static_cast<double>(l.exposed_conv) / static_cast<double>(l.exposed);
+        const double pc = static_cast<double>(l.ghost_conv) / static_cast<double>(l.ghosts);
+        const double r = pc / pt;
+        const double se = std::sqrt((1 - pt) / static_cast<double>(l.exposed_conv) + (1 - pc) / static_cast<double>(l.ghost_conv));
+        auto r3 = [](double x) { return std::round(x * 1000) / 1000; };
+        b += ",\"share\":";
+        json::append_number(b, r3(1 - r));
+        b += ",\"lo\":";
+        json::append_number(b, r3(1 - r * std::exp(1.96 * se)));
+        b += ",\"hi\":";
+        json::append_number(b, r3(1 - r * std::exp(-1.96 * se)));
+      }
+      if (world_ && l.true_total > 0) {
+        b += ",\"true_share\":";
+        json::append_number(b, std::round(l.true_incremental / l.true_total * 1000) / 1000);
+      }
+      b += "}";
+    }
     b += ",\"targets\":[";
     bool f = true;
     for (size_t k = 0; k < cat.segment_names.size(); ++k) {

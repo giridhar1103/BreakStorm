@@ -19,7 +19,7 @@ void usage() {
                "                  [--freq-capacity N] [--tracking-base URL]\n"
                "                  [--demand HOST:PORT] [--demand-timeout-ms N] [--demand-conns N]\n"
                "                  [--demand-max-queue N] [--web DIR]\n"
-               "                  [--simulate-outcomes] [--world-seed N] [--first-price] [--state-dir DIR]\n"
+               "                  [--simulate-outcomes] [--world-seed N] [--first-price] [--holdout FRAC] [--state-dir DIR]\n"
                "                  [--no-prefetch]\n");
 }
 
@@ -61,6 +61,7 @@ int main(int argc, char** argv) {
     else if (a == "--demand-conns") vopts.demand_conns = std::atoi(v.c_str());
     else if (a == "--demand-max-queue") vopts.demand_max_queue = std::atoi(v.c_str());
     else if (a == "--web") vopts.web_dir = v;
+    else if (a == "--holdout") eopts.holdout = std::atof(v.c_str());
     else if (a == "--world-seed") vopts.world_seed = static_cast<uint64_t>(std::atoll(v.c_str()));
     else if (a == "--state-dir") vopts.state_dir = v;
     else if (a == "--demand") {
