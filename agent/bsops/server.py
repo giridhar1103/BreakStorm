@@ -35,6 +35,7 @@ LIMITS = {
     "prefetch_safety": (0.5, 3.0, 0.5),
     "demand_timeout_ms": (10, 2000, 200),
     "demand_max_queue": (0, 100000, 2000),
+    "holdout": (0.0, 0.3, 0.1),
 }
 SIZING = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
                       "docs", "prefetch_sizing.json")
@@ -104,12 +105,15 @@ def plan_break(event_id: str, starts_in_s: float, duration_s: int = 120) -> dict
 @mcp.tool(annotations=PROPOSE)
 def propose_config_change(reason: str, prefetch_safety: float | None = None, demand_timeout_ms: int | None = None,
                           demand_max_queue: int | None = None, prefetch: bool | None = None,
-                          auction: str | None = None, bid_shading: bool | None = None) -> dict:
-    """Propose new runtime knob values, including the auction format (vcg or first_price) and
-    whether bidders learn to shade. Creates a pending change that a person must approve."""
+                          auction: str | None = None, bid_shading: bool | None = None,
+                          holdout: float | None = None) -> dict:
+    """Propose new runtime knob values, including the auction format (vcg or first_price),
+    whether bidders learn to shade, and the share of households held out of each campaign
+    to measure lift. Creates a pending change that a person must approve."""
     args = {k: v for k, v in {"prefetch_safety": prefetch_safety, "demand_timeout_ms": demand_timeout_ms,
                               "demand_max_queue": demand_max_queue, "prefetch": prefetch,
-                              "auction": auction, "bid_shading": bid_shading}.items() if v is not None}
+                              "auction": auction, "bid_shading": bid_shading, "holdout": holdout}.items()
+            if v is not None}
     if auction is not None and auction not in ("vcg", "first_price"):
         raise ToolError("auction must be vcg or first_price")
     if not args:
