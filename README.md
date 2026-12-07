@@ -2,8 +2,8 @@
 
 [![ci](https://github.com/giridhar1103/BreakStorm/actions/workflows/ci.yml/badge.svg)](https://github.com/giridhar1103/BreakStorm/actions/workflows/ci.yml)
 
-**Live console: [api.giriworks.com/breakstorm](https://api.giriworks.com/breakstorm/)** ·
-**[2 minute walkthrough video](https://api.giriworks.com/breakstorm/walkthrough.mp4)**
+**Live console: [giriworks.com/breakstorm](https://giriworks.com/breakstorm/)** ·
+**[2 minute walkthrough video](https://giriworks.com/breakstorm/walkthrough.mp4)**
 
 An ads decisioning platform for live streaming, written in C++20. For every
 ad break it scores candidates with an online response model, builds the most
