@@ -84,6 +84,8 @@ py::dict decision_dict(const Catalog& cat, const Decision& d) {
         x["creative"] = cr.id;
         x["campaign"] = c.id;
         x["campaign_index"] = cr.campaign;
+        x["creative_index"] = s.creative;
+        x["exposures"] = s.exposures;
         x["category"] = cat.categories[c.category];
         break;
       }
@@ -111,6 +113,15 @@ py::dict decision_dict(const Catalog& cat, const Decision& d) {
   out["decide_ns"] = d.decide_ns;
   out["scanned"] = d.scanned;
   out["slots"] = slots;
+  py::list ghosts;
+  for (const Ghost& g : d.ghosts) {
+    py::dict x;
+    x["campaign_index"] = g.campaign;
+    x["creative_index"] = g.creative;
+    x["campaign"] = cat.campaigns[g.campaign].id;
+    ghosts.append(x);
+  }
+  out["ghosts"] = ghosts;
   return out;
 }
 
@@ -176,14 +187,20 @@ PYBIND11_MODULE(_breakstorm, m) {
       });
 
   py::class_<Engine>(m, "Engine")
-      .def(py::init([](std::shared_ptr<Catalog> cat, size_t freq_capacity, bool vcg) {
+      .def(py::init([](std::shared_ptr<Catalog> cat, size_t freq_capacity, bool vcg, double holdout) {
              EngineOptions o;
              o.freq_capacity = freq_capacity;
              o.vcg = vcg;
+             o.holdout = holdout;
              return std::make_unique<Engine>(cat, o);
            }),
-           py::arg("catalog"), py::arg("freq_capacity") = 200000, py::arg("vcg") = true, py::keep_alive<1, 2>(),
-           "vcg=False runs a first-price auction: auction winners pay what they bid.")
+           py::arg("catalog"), py::arg("freq_capacity") = 200000, py::arg("vcg") = true, py::arg("holdout") = 0.0,
+           py::keep_alive<1, 2>(),
+           "vcg=False runs a first-price auction: auction winners pay what they bid. holdout is the share of "
+           "households kept out of each campaign; decisions then list the spots they would have seen as ghosts.")
+      .def("held_out", [](const Engine& e, const std::string& household, uint32_t campaign) {
+             return e.held_out(hash_id(household), campaign);
+           }, py::arg("household"), py::arg("campaign"))
       .def("set_shade", [](Engine& e, uint32_t campaign, float s) { e.set_shade(campaign, s); }, py::arg("campaign"),
            py::arg("shade"), "Share of its value campaign (by index) bids. 1.0 is truthful.")
       .def("shade", [](const Engine& e, uint32_t campaign) { return e.shade(campaign); })
@@ -231,7 +248,24 @@ PYBIND11_MODULE(_breakstorm, m) {
           },
           py::arg("catalog"), py::arg("segments"), py::arg("metro"), py::arg("daypart"), py::arg("live"), py::arg("campaign"),
           py::arg("creative"), py::arg("exposures") = 0, py::arg("position") = 1,
-          "The hidden true response rate the models are trying to learn.");
+          "The hidden true response rate the models are trying to learn.")
+      .def("lift_share", &World::lift_share, py::arg("campaign"), "Hidden share of conversions the ad really causes.")
+      .def(
+          "organic_rate",
+          [](const World& w, std::shared_ptr<Catalog> cat, const std::vector<std::string>& segments, uint32_t metro,
+             int daypart, bool live, uint32_t campaign, uint32_t creative) {
+            return w.organic_rate(mask_of(*cat, segments), metro, daypart, live, campaign, creative);
+          },
+          py::arg("catalog"), py::arg("segments"), py::arg("metro"), py::arg("daypart"), py::arg("live"), py::arg("campaign"),
+          py::arg("creative"))
+      .def(
+          "incremental_rate",
+          [](const World& w, std::shared_ptr<Catalog> cat, const std::vector<std::string>& segments, uint32_t metro,
+             int daypart, bool live, uint32_t campaign, uint32_t creative, int exposures, int position) {
+            return w.incremental_rate(mask_of(*cat, segments), metro, daypart, live, campaign, creative, exposures, position);
+          },
+          py::arg("catalog"), py::arg("segments"), py::arg("metro"), py::arg("daypart"), py::arg("live"), py::arg("campaign"),
+          py::arg("creative"), py::arg("exposures") = 0, py::arg("position") = 1);
 
   py::class_<FtrlModel>(m, "FtrlModel")
       .def(py::init<std::shared_ptr<Catalog>, int>(), py::arg("catalog"), py::arg("bits") = 20)
