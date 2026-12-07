@@ -383,3 +383,27 @@ TEST(holdout_households_never_see_the_campaign_and_leave_a_ghost) {
     CHECK(eng.decide(r, 200000 + static_cast<uint32_t>(h)).ghosts.empty());
   }
 }
+
+TEST(an_exposure_from_another_node_counts_toward_the_cap) {
+  std::string j = R"({"version":"t","policy":{"creative_cooldown_s":0},
+    "advertisers":[{"id":"a","category":"auto"},{"id":"b","category":"beer"}],
+    "campaigns":[
+      {"id":"capped","advertiser":"a","bid_type":"cpm","cpm":60,"freq_cap":{"max":1,"window_s":3600},"creatives":[{"id":"c1","duration":30}]},
+      {"id":"other","advertiser":"b","bid_type":"cpm","cpm":20,"creatives":[{"id":"o1","duration":30}]}],
+    "house":[]})";
+  std::string err;
+  auto cat = bs::Catalog::load_json(j, &err);
+  bs::Engine a(cat), b(cat);
+  bs::PodRequest r;
+  r.request_id = "t";
+  r.pod_dur_s = 30;
+  r.max_slots = 1;
+  r.household = 42;
+  auto first = a.decide(r, 100000);
+  CHECK_EQ(first.slots[0].campaign, 0u);
+  // Node b has not heard about it yet: the cap would be broken there.
+  CHECK_EQ(b.decide_direct(r, 100001, false).slots[0].campaign, 0u);
+  b.apply_remote_exposure(42, first.slots[0].campaign, first.slots[0].creative, 100000);
+  auto second = b.decide(r, 100002);
+  CHECK_EQ(second.slots[0].campaign, 1u);  // capped there too now
+}

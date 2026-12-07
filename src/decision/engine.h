@@ -229,6 +229,8 @@ class Engine {
   void record_outcome(uint32_t campaign, bool exposed, bool converted, double true_incremental = 0,
                       double true_total = 0);
   LiftStats lift(uint32_t campaign) const;
+  // An exposure another node recorded: counts toward caps and cooldowns here.
+  void apply_remote_exposure(uint64_t household, uint32_t campaign, uint32_t creative, uint32_t ts);
 
   int64_t spent_micros(uint32_t campaign) const { return spent_[campaign].load(std::memory_order_relaxed); }
   CampaignStats campaign_stats(uint32_t campaign) const;

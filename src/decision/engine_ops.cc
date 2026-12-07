@@ -167,6 +167,12 @@ void Engine::record_outcome(uint32_t campaign, bool exposed, bool converted, dou
   }
 }
 
+void Engine::apply_remote_exposure(uint64_t household, uint32_t campaign, uint32_t creative, uint32_t ts) {
+  if (!household || campaign >= catalog_->campaigns.size() || creative >= catalog_->creatives.size()) return;
+  const Exposure e{campaign, creative, ts};
+  freq_.record(household, &e, 1);
+}
+
 LiftStats Engine::lift(uint32_t campaign) const {
   const LiftCell& c = lift_[campaign];
   LiftStats s;
