@@ -141,6 +141,51 @@ Bundles still queued or in flight looked missing, so it bought them twice
 (28,000 bundles, 6,300 unused) and the extra calls competed with viewers for
 CPU during the break; counting pending bundles fixed it.
 
+## Two engines behind a load balancer
+
+One engine keeps every household's recent exposures in memory, which is what
+makes a frequency cap a lookup instead of a network call. Put two engines
+behind a load balancer and each only sees half of a household's breaks.
+`tools/cluster.py` runs one or two nodes behind a local nginx round-robin
+balancer and drives 1,500 breaks a second for 40 seconds from 20,000
+households; bsload logs every direct-sold spot each household received.
+Every campaign caps at one exposure per household per hour, so any repeat
+inside a run is a violation.
+
+Each node sends the exposures it records (and holdout ghosts) to its peers
+every 10 ms as one plain-text batch over a pooled HTTP connection; the peer
+writes them into its own frequency store. Budgets are split between nodes
+up front (`--budget-share 0.5`), so neither can overspend while waiting to
+hear from the other.
+
+| Setup | Direct spots | Cap violations | Replication lag p50 / p99 |
+|-------|-------------:|---------------:|--------------------------:|
+| One node | 57,096 | 115 (0.20%) | |
+| Two nodes, nothing shared | 105,452 | 49,037 (46.5%) | |
+| Two nodes, exposures replicated every 10 ms | 57,168 | 184 (0.32%) | 0.23 / 40 ms |
+
+Without sharing, the two nodes sold 85% more capped sponsor spots than the
+caps allow, nearly every household seeing each sponsor twice. Replication
+brings it back to within 0.12 points of a single node. The single-node
+floor is the memory bound: each household keeps its last 16 exposures, and
+the households that repeat were the heaviest (median 26 spots against 9 in
+a 20 second test run), whose oldest entries were evicted inside the cap
+window.
+
+The leftover gap is the replication window, a household landing on the
+other node before the batch arrives:
+
+| Batch interval | 1 ms | 10 ms | 50 ms | 200 ms |
+|----------------|-----:|------:|------:|-------:|
+| Cap violations | 0.28% | 0.32% | 0.64% | 1.60% |
+
+Latency here mostly reflects a shared 4-core VM that also runs production
+(median 4 ms through nginx, p99 300 to 500 ms in every arm, the single node
+included), so this comparison is about caps, not speed. Routing by household
+at the balancer would avoid replication altogether, but OpenRTB carries the
+household in the request body, so an L7 balancer would have to parse every
+request; replication keeps the balancer dumb.
+
 ## Second price or first price?
 
 ![auction format](figures/auction_format.png)

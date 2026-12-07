@@ -18,6 +18,7 @@ operate it without ever changing production on its own.
 | Auction | CPM, CPC and target CPA bids, VCG prices | matches textbook VCG on every case in a randomized test |
 | Prefetch | Buys demand ahead of a break from live viewer counts | paid fill during a break storm 20% to 86% |
 | Pacing | Spend-rate throttle per campaign | no campaign stuck at the floor; overspenders throttled within seconds |
+| Two nodes, shared caps | Exposure replication between engines behind nginx, budgets split per node | cap violations 46.5% without sharing, 0.32% with 10 ms batches (one node: 0.20%) |
 | Prefetch pooling and re-plan | Untargeted pool for small cohorts and the safety margin, second replay 5 s before the break | storm fill 85.0% to 92.5% with zero live calls; unused bundles 9.2% to 2.2%; revenue +5.2% |
 | Incrementality | Ghost-ad holdouts per campaign in the live engine, lift with 95% intervals checked against hidden truth | last-touch over-credits ads 2.6x; intervals hold the truth 92 to 98% of the time; a 10% holdout costs 1.4% revenue |
 | Ranking models | Production FTRL against a DCN-v2 network, offline A/B with ground truth | FTRL kept 94.4% of oracle value against 82.1% for the tuned DCN, and trains 27x faster |
@@ -178,6 +179,23 @@ interval, and in simulation the hidden true value. The second solve only
 happens for pods that hit a holdout. Details and the holdout size study are
 in [docs/analysis.md](docs/analysis.md#did-the-ads-cause-the-conversions).
 
+## Running more than one node
+
+```sh
+build/breakstorm --catalog data/catalog_live.json --port 8041 --node a \
+  --peer 127.0.0.1:8042 --cluster-token "$TOKEN" --budget-share 0.5
+build/breakstorm --catalog data/catalog_live.json --port 8042 --node b \
+  --peer 127.0.0.1:8041 --cluster-token "$TOKEN" --budget-share 0.5
+```
+
+Put any round-robin balancer in front. Each node batches the exposures and
+holdout ghosts it records and posts them to its peers every 10 ms
+(`/v1/internal/exposures`, refused without the token, never exposed through
+the public proxy); peers write them into their own frequency store. Budgets
+are split up front. `/v1/state` reports replication counts and lag.
+`python3 tools/cluster.py` reproduces the comparison in
+[docs/analysis.md](docs/analysis.md#two-engines-behind-a-load-balancer).
+
 ## Budget pacing
 
 Each second, for every auction campaign with a budget, the pacer compares the
@@ -199,6 +217,9 @@ Python), used to simulate whole games on the real decision code.
   bidding live only needed about 400,000 to match it.
 - With short bidder capacity, fill stops improving at a buying margin of
   about 1.1 to 1.2 while unused bundles keep growing.
+- Two engines behind a load balancer keep frequency caps within 0.12 points
+  of a single node by replicating exposures every 10 ms (0.23 ms median
+  lag); without sharing, 46.5% of capped spots broke the cap.
 - Pooling the prefetch buy across cohorts and re-planning 5 seconds before
   the break raised break-storm fill from 85.0% to 92.5% with zero live bid
   calls, cut unused bundles from 9.2% to 2.2%, and raised revenue 5.2%.
@@ -251,7 +272,7 @@ loop, built so the agent can never change production on its own:
   failures.
 - **Load generator:** open loop, latency measured from when each request was
   due, so a slow server cannot hide behind lower load.
-- **Tests:** 54 C++ tests (including brute-force checks for the solver and
+- **Tests:** 55 C++ tests (including brute-force checks for the solver and
   VCG), 9 Python tests, 5 end to end agent tests. CI builds and tests plain
   and under ASan and UBSan on every push.
 
