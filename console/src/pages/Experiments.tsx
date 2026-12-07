@@ -298,6 +298,62 @@ function PoolingCard() {
   );
 }
 
+type ClusterArm = { arm: string; direct_spots: number; cap_violations: number; violation_pct: number; replication_lag_p50_ms: number; replication_lag_p99_ms: number };
+type Cluster = { arms: ClusterArm[]; interval_sweep: { replicate_ms: number; violation_pct: number }[] };
+
+const CLUSTER_ARM: Record<string, string> = { single: "One node", two_nosync: "Two nodes, nothing shared", two_sync: "Two nodes, exposures replicated" };
+
+function ClusterCard() {
+  const { data } = useOnce(() => api.static<Cluster>("cluster.json"));
+  if (!data) return null;
+  const max = Math.max(...data.arms.map((a) => a.violation_pct));
+  const sync = data.arms.find((a) => a.arm === "two_sync");
+  return (
+    <Card
+      className="mt-4"
+      title="Two engines, one frequency cap"
+      subtitle="two nodes behind an nginx round-robin balancer, 1,500 breaks a second from 20,000 households, every campaign capped at one per hour"
+    >
+      <div className="grid gap-6 lg:grid-cols-[1.1fr_1fr]">
+        <div className="space-y-3">
+          {data.arms.map((a) => (
+            <div key={a.arm}>
+              <div className="mb-1 flex justify-between text-xs">
+                <span className="text-muted">{CLUSTER_ARM[a.arm] ?? a.arm}</span>
+                <span className="num text-ink">{fmt.pct(a.violation_pct, 2)} <span className="text-faint">of {fmt.int(a.direct_spots)} spots broke a cap</span></span>
+              </div>
+              <div className="h-2 overflow-hidden rounded-full bg-line/40">
+                <div className="h-full rounded-full" style={{ width: `${Math.max(0.6, (a.violation_pct / max) * 100)}%`, background: a.arm === "two_nosync" ? "var(--warn)" : "var(--good)" }} />
+              </div>
+            </div>
+          ))}
+          {sync && <div className="text-[11px] text-faint">replication lag {sync.replication_lag_p50_ms.toFixed(2)} ms median, {sync.replication_lag_p99_ms.toFixed(0)} ms p99</div>}
+        </div>
+        <div>
+          <table className="w-full text-sm">
+            <thead className="text-xs text-faint">
+              <tr className="border-b border-line"><th className="py-2 text-left font-medium">Batch every</th><th className="py-2 text-right font-medium">Cap violations</th></tr>
+            </thead>
+            <tbody>
+              {data.interval_sweep.map((r) => (
+                <tr key={r.replicate_ms} className="border-b border-line/60">
+                  <td className="num py-2 text-muted">{r.replicate_ms} ms</td>
+                  <td className="num py-2 text-right text-ink">{fmt.pct(r.violation_pct, 2)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <p className="mt-3 text-xs leading-relaxed text-muted">
+            Each node keeps household exposures in memory so a cap check is a lookup. Behind a balancer each node sees half the breaks, so
+            without sharing nearly every household saw each sponsor twice. Nodes now post what they served to each other in small batches;
+            what is left is the window before a batch lands, and a single node's own floor from keeping only the last 16 exposures per household.
+          </p>
+        </div>
+      </div>
+    </Card>
+  );
+}
+
 const METHOD: Record<string, string> = { oracle: "perfect forecast", holt: "Holt's linear method", last: "latest report as is" };
 
 export default function Experiments() {
@@ -348,6 +404,7 @@ export default function Experiments() {
       <AuctionFormatCard />
       <RankingCard />
       <LiftCard />
+      <ClusterCard />
       <div className="mt-4 grid gap-4 lg:grid-cols-2">
         <Card title="Audience forecast backtest" subtitle="Holt's linear method on the concurrent-streams reports, 8 games">
           <table className="w-full text-sm">
