@@ -32,6 +32,9 @@ struct Cohort {
   uint64_t key() const { return (static_cast<uint64_t>(metro) << 16) | static_cast<uint16_t>(segment + 1); }
 };
 
+// No market, no audience: untargeted bundles any viewer can use.
+constexpr uint64_t kPoolCohort = 0;
+
 Cohort cohort_of(const PodRequest& req);
 
 // Body for POST /bid on the demand partner.
@@ -49,6 +52,8 @@ class BidCache {
   // Pops one active, unexpired bundle for the cohort.
   bool take(uint64_t cohort, uint32_t now_unix, std::vector<Bid>& out);
   size_t bundles() const { return count_.load(std::memory_order_relaxed); }
+  // Bundles held for the cohort that were bought for a break starting at not_before.
+  int held(uint64_t cohort, uint32_t not_before_unix);
   void clear();
 
  private:

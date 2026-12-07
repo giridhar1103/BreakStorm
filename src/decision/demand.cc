@@ -93,6 +93,16 @@ bool BidCache::take(uint64_t cohort, uint32_t now_unix, std::vector<Bid>& out) {
   return false;
 }
 
+int BidCache::held(uint64_t cohort, uint32_t not_before_unix) {
+  Shard& s = shard(cohort);
+  std::lock_guard<std::mutex> lock(s.mu);
+  auto it = s.map.find(cohort);
+  if (it == s.map.end()) return 0;
+  int n = 0;
+  for (const Bundle& b : it->second) n += b.not_before == not_before_unix;
+  return n;
+}
+
 void BidCache::clear() {
   for (auto& s : shards_) {
     std::lock_guard<std::mutex> lock(s.mu);

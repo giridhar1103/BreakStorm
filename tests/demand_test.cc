@@ -119,3 +119,19 @@ TEST(cohort_uses_lowest_segment_bit) {
   bs::PodRequest none;
   CHECK_EQ(bs::cohort_of(none).segment, -1);
 }
+
+TEST(bid_cache_counts_bundles_held_per_break) {
+  bs::BidCache cache;
+  std::vector<std::vector<bs::Bid>> two = {{bid("a", "beer", 30, 10)}, {bid("b", "beer", 30, 10)}};
+  std::vector<std::vector<bs::Bid>> one = {{bid("c", "auto", 30, 10)}};
+  cache.put(7, two, 1000, 2000);
+  cache.put(7, one, 1500, 2500);  // a later break
+  cache.put(bs::kPoolCohort, one, 1000, 2000);
+  CHECK_EQ(cache.held(7, 1000), 2);
+  CHECK_EQ(cache.held(7, 1500), 1);
+  CHECK_EQ(cache.held(bs::kPoolCohort, 1000), 1);
+  CHECK_EQ(cache.held(8, 1000), 0);
+  std::vector<bs::Bid> out;
+  CHECK(cache.take(7, 1000, out));
+  CHECK_EQ(cache.held(7, 1000), 1);
+}
