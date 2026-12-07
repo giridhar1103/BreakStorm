@@ -98,7 +98,7 @@ class Service {
   void handle_metrics(http::Response& resp);
   void handle_admin_config(const http::Request& req, http::Response& resp);
   void write_config(std::string& out) const;
-  bool serve_static(std::string_view path, http::Response& resp) const;
+  bool serve_static(std::string_view path, std::string_view range, http::Response& resp) const;
   void handle_explain(const http::Request& req, http::Response& resp);
   void handle_model(http::Response& resp);
   void handle_pacing(http::Response& resp);

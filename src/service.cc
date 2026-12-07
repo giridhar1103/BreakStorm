@@ -243,19 +243,50 @@ void Service::load_web_dir(const std::string& dir) {
     else if (ends(".png")) type = "image/png";
     else if (ends(".webp")) type = "image/webp";
     else if (ends(".woff2")) type = "font/woff2";
+    else if (ends(".mp4")) type = "video/mp4";
     else continue;  // nothing else belongs in the demo directory
     web_[name] = {type, ss.str()};
   }
   ::closedir(d);
 }
 
-bool Service::serve_static(std::string_view path, http::Response& resp) const {
+bool Service::serve_static(std::string_view path, std::string_view range, http::Response& resp) const {
   std::string_view name = path == "/" ? std::string_view("index.html") : path.substr(1);
   if (name.substr(0, 4) == "web/") name.remove_prefix(4);
   auto it = web_.find(name);
   if (it == web_.end()) return false;
   resp.content_type = it->second.first;
-  resp.body = it->second.second;
+  const std::string& data = it->second.second;
+  resp.headers.emplace_back("Accept-Ranges", "bytes");
+  // One byte range ("bytes=a-b", "bytes=a-" or "bytes=-n"): video players,
+  // Safari in particular, will not play a file without it.
+  if (range.substr(0, 6) == "bytes=" && range.find(',') == std::string_view::npos && !data.empty()) {
+    const std::string spec(range.substr(6));
+    const size_t dash = spec.find('-');
+    const size_t size = data.size();
+    size_t first = 0, last = size - 1;
+    bool ok = dash != std::string::npos;
+    if (ok && dash == 0) {
+      const size_t n = std::strtoull(spec.c_str() + 1, nullptr, 10);
+      ok = n > 0;
+      first = n >= size ? 0 : size - n;
+    } else if (ok) {
+      first = std::strtoull(spec.substr(0, dash).c_str(), nullptr, 10);
+      if (dash + 1 < spec.size()) last = std::min<size_t>(size - 1, std::strtoull(spec.c_str() + dash + 1, nullptr, 10));
+      ok = first <= last && first < size;
+    }
+    if (!ok) {
+      resp.status = 416;
+      resp.headers.emplace_back("Content-Range", "bytes */" + std::to_string(size));
+      return true;
+    }
+    resp.status = 206;
+    resp.headers.emplace_back("Content-Range",
+                              "bytes " + std::to_string(first) + "-" + std::to_string(last) + "/" + std::to_string(size));
+    resp.body = data.substr(first, last - first + 1);
+  } else {
+    resp.body = data;
+  }
   // Build output carries a content hash in its name, so it can be cached for good.
   // The page itself must be revalidated so a new deploy shows up right away.
   if (name.substr(0, 8) == "console-") {
@@ -308,7 +339,7 @@ void Service::handle(const http::Request& req, http::Response& resp) {
     b += "]}";
     return;
   }
-  if ((req.method == "GET" || req.method == "HEAD") && serve_static(p, resp)) return;
+  if ((req.method == "GET" || req.method == "HEAD") && serve_static(p, req.header("range"), resp)) return;
   error_body(resp, 404, "not found");
 }
 
