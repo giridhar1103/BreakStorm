@@ -1,0 +1,163 @@
+{
+ "games": 2,
+ "bidder_calls_per_s": 25000,
+ "policies": [
+  {
+   "key": "per_cohort",
+   "label": "Per cohort, 1.25x (before)",
+   "settings": {},
+   "paid_fill_pct": 97.91139975966628,
+   "waste_pct": 30.577286252339732,
+   "revenue_per_1k_pods": 191.68984333390767,
+   "live_calls": 2110.5,
+   "bought": 23442.0,
+   "pool_hits": 0.0,
+   "revenue_vs_before_pct": 0.0
+  },
+  {
+   "key": "per_cohort_replan",
+   "label": "Per cohort, 85% early + re-plan",
+   "settings": {
+    "replan_s": 5,
+    "first_share": 0.85
+   },
+   "paid_fill_pct": 97.89458852829561,
+   "waste_pct": 28.243788560458384,
+   "revenue_per_1k_pods": 191.64595116658555,
+   "live_calls": 1020.5,
+   "bought": 24199.0,
+   "pool_hits": 0.0,
+   "revenue_vs_before_pct": -0.022897492406870334
+  },
+  {
+   "key": "pool_all_cohorts",
+   "label": "Pool the margin, 1.25x",
+   "settings": {
+    "pool": true
+   },
+   "paid_fill_pct": 97.90728887002274,
+   "waste_pct": 20.0232860597506,
+   "revenue_per_1k_pods": 190.7613150065124,
+   "live_calls": 21.5,
+   "bought": 22974.0,
+   "pool_hits": 3524.0,
+   "revenue_vs_before_pct": -0.4843909887170428
+  },
+  {
+   "key": "pool_sup10",
+   "label": "Pool small cohorts too, 1.1x",
+   "settings": {
+    "pool": true,
+    "min_support": 10,
+    "safety": 1.1
+   },
+   "paid_fill_pct": 97.89874931141111,
+   "waste_pct": 9.665713120396944,
+   "revenue_per_1k_pods": 188.2889528048824,
+   "live_calls": 19.0,
+   "bought": 20309.5,
+   "pool_hits": 14013.5,
+   "revenue_vs_before_pct": -1.7741631324207474
+  },
+  {
+   "key": "pool_sup10_replan",
+   "label": "Pool small cohorts, 1.1x, 85% early + re-plan",
+   "settings": {
+    "pool": true,
+    "min_support": 10,
+    "safety": 1.1,
+    "replan_s": 5,
+    "first_share": 0.85
+   },
+   "paid_fill_pct": 97.87369060333643,
+   "waste_pct": 8.862270047136292,
+   "revenue_per_1k_pods": 188.2987252853311,
+   "live_calls": 6.5,
+   "bought": 20186.5,
+   "pool_hits": 13214.5,
+   "revenue_vs_before_pct": -1.7690650634366256
+  },
+  {
+   "key": "pool_sup20",
+   "label": "Pool most cohorts, 1.05x",
+   "settings": {
+    "pool": true,
+    "min_support": 20,
+    "safety": 1.05
+   },
+   "paid_fill_pct": 97.87752589924284,
+   "waste_pct": 5.726803385145118,
+   "revenue_per_1k_pods": 187.55627518431524,
+   "live_calls": 10.0,
+   "bought": 19498.0,
+   "pool_hits": 18382.5,
+   "revenue_vs_before_pct": -2.1563834983119645
+  }
+ ],
+ "storm": {
+  "live_only": {
+   "pods": 22740,
+   "paid_fill_pct": 19.85355556532829,
+   "slate_pct": 0.0,
+   "late_pods": 0,
+   "revenue_per_1k_pods": 35.329251583113454,
+   "worst_p99_ms": 352.321535,
+   "live_calls": 9674,
+   "live_timeouts": 9281,
+   "live_failures": 0,
+   "live_shed": 10385,
+   "cache_hits": 0,
+   "pool_hits": 0,
+   "bundles_bought": 0,
+   "bundles_unused": 0
+  },
+  "prefetch": {
+   "pods": 22769,
+   "paid_fill_pct": 84.95048091703632,
+   "slate_pct": 0.0,
+   "late_pods": 0,
+   "revenue_per_1k_pods": 119.32447731564848,
+   "worst_p99_ms": 385.875967,
+   "live_calls": 2624,
+   "live_timeouts": 1710,
+   "live_failures": 0,
+   "live_shed": 264,
+   "cache_hits": 17166,
+   "pool_hits": 0,
+   "bundles_bought": 20181,
+   "bundles_unused": 1849
+  },
+  "pooled": {
+   "pods": 22775,
+   "paid_fill_pct": 90.89462129527992,
+   "slate_pct": 0.0,
+   "late_pods": 0,
+   "revenue_per_1k_pods": 123.5401309330406,
+   "worst_p99_ms": 285.212671,
+   "live_calls": 782,
+   "live_timeouts": 382,
+   "live_failures": 0,
+   "live_shed": 0,
+   "cache_hits": 19214,
+   "pool_hits": 13010,
+   "bundles_bought": 19583,
+   "bundles_unused": 47
+  },
+  "pooled_replan": {
+   "pods": 22769,
+   "paid_fill_pct": 92.4475163599631,
+   "slate_pct": 0.0,
+   "late_pods": 0,
+   "revenue_per_1k_pods": 125.47590798893232,
+   "worst_p99_ms": 268.435455,
+   "live_calls": 0,
+   "live_timeouts": 0,
+   "live_failures": 0,
+   "live_shed": 0,
+   "cache_hits": 20039,
+   "pool_hits": 13557,
+   "bundles_bought": 22377,
+   "bundles_unused": 503
+  }
+ }
+}

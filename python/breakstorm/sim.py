@@ -49,6 +49,10 @@ class Settings:
     pod_s: int = 120
     event_id: str = "evt-nfl-sun-late"
     replay_sample: int = 400
+    pool: bool = False               # keep the safety margin as one untargeted pool any viewer can use
+    replan_s: float = 0.0            # plan again this many seconds before the break and top up (0: off)
+    first_share: float = 1.0         # with replan: share of the first plan bought early
+    min_support: int = 0             # with pool: cohorts seen fewer times than this in the replay buy only from the pool
     seed: int = 0
 
 
@@ -63,10 +67,11 @@ def make_viewers(n: int, rng: np.random.Generator) -> list[Viewer]:
     return out
 
 
-def make_bundle(rng: np.random.Generator, n: int = 6) -> list[dict]:
+def make_bundle(rng: np.random.Generator, n: int = 6, uplift: float = 1.0) -> list[dict]:
+    # uplift: targeted demand pays more (the demand simulator adds 8% per audience segment).
     cats = rng.choice(BID_CATEGORIES, size=n, replace=False)
     return [{"category": str(c), "duration": int(rng.choice([15, 30])),
-             "price": float(np.round(rng.lognormal(math.log(20.0), 0.35), 2))} for c in cats]
+             "price": float(np.round(rng.lognormal(math.log(20.0 * uplift), 0.35), 2))} for c in cats]
 
 
 def _needs_programmatic(d: dict, max_slots: int = 6) -> bool:
@@ -77,7 +82,7 @@ def _needs_programmatic(d: dict, max_slots: int = 6) -> bool:
 def simulate_event(catalog: Catalog, curve: EventCurve, s: Settings) -> dict:
     rng = np.random.default_rng(s.seed)
     eng = Engine(catalog, freq_capacity=400_000)
-    pool = make_viewers(int(curve.streams.max() / s.scale * 1.25) + 1, rng)
+    pool_v = make_viewers(int(curve.streams.max() / s.scale * 1.25) + 1, rng)
     step = float(curve.t[1] - curve.t[0])
     horizon = max(1, int(round(s.lead_s / step)))
 
@@ -86,11 +91,12 @@ def simulate_event(catalog: Catalog, curve: EventCurve, s: Settings) -> dict:
     for b in curve.breaks:
         now = int(b)
         actual_streams = float(np.interp(b, curve.t, curve.streams))
-        audience_idx = rng.choice(len(pool), size=int(actual_streams / s.scale), replace=False)
-        audience = [pool[i] for i in audience_idx]
+        audience_idx = rng.choice(len(pool_v), size=int(actual_streams / s.scale), replace=False)
+        audience = [pool_v[i] for i in audience_idx]
 
         # Plan the buy.
         cache = Counter()
+        pool = 0
         bought = 0
         if s.prefetch:
             cut = int(np.searchsorted(curve.t, b - s.lead_s))
@@ -103,19 +109,42 @@ def simulate_event(catalog: Catalog, curve: EventCurve, s: Settings) -> dict:
                 for y in curve.streams[:cut]:
                     model.update(float(y))
                 expected = model.forecast(horizon)
-            sample_idx = rng.choice(len(pool), size=min(s.replay_sample, len(pool)), replace=False)
-            short = Counter()
-            for i in sample_idx:
-                v = pool[i]
-                d = eng.decide(household=v.household, segments=v.segments, metro=v.metro, pod_s=s.pod_s,
-                               event_id=s.event_id, min_cpm_per_sec=0.3, now=now, commit=False)
-                if _needs_programmatic(d):
-                    short[eng.cohort_key(v.segments, v.metro)] += 1
-            need = sum(short.values()) / len(sample_idx)
-            total = expected / s.scale * need * s.safety
-            for key, n in short.items():
-                cache[key] = math.ceil(total * n / max(1, sum(short.values())))
-            bought = sum(cache.values())
+
+            def replay():
+                idx = rng.choice(len(pool_v), size=min(s.replay_sample, len(pool_v)), replace=False)
+                short = Counter()
+                for i in idx:
+                    v = pool_v[i]
+                    d = eng.decide(household=v.household, segments=v.segments, metro=v.metro, pod_s=s.pod_s,
+                                   event_id=s.event_id, min_cpm_per_sec=0.3, now=now, commit=False)
+                    if _needs_programmatic(d):
+                        short[eng.cohort_key(v.segments, v.metro)] += 1
+                return short, len(idx)
+
+            def targets(short, n, audience_est):
+                """Bundles wanted per cohort, and in the shared pool."""
+                n_short = max(1, sum(short.values()))
+                base = audience_est / s.scale * sum(short.values()) / n
+                if not s.pool:
+                    return {k: math.ceil(base * s.safety * c / n_short) for k, c in short.items()}, 0
+                per = {k: math.floor(base * c / n_short) for k, c in short.items() if c * s.replay_sample >= s.min_support * n}
+                return per, max(0, math.ceil(base * s.safety) - sum(per.values()))
+
+            short, n = replay()
+            want, want_pool = targets(short, n, expected)
+            early = s.first_share if s.replan_s > 0 else 1.0
+            cache.update({k: math.floor(c * early) for k, c in want.items()})
+            pool = math.floor(want_pool * early)
+            if s.replan_s > 0:
+                # A few seconds out: the latest audience report and a second replay
+                # sample, pooled with the first. Top up shortfalls; nothing is sold back.
+                latest = float(np.interp(b - s.replan_s, curve.t, curve.streams))
+                short2, n2 = replay()
+                want, want_pool = targets(short + short2, n + n2, latest)
+                for k, c in want.items():
+                    cache[k] = max(cache[k], c)
+                pool += max(0, sum(want.values()) + want_pool - sum(cache.values()) - pool)
+            bought = sum(cache.values()) + pool
 
         # Dry pass: who needs programmatic, and is there a bundle for them?
         plans = []
@@ -130,6 +159,9 @@ def simulate_event(catalog: Catalog, curve: EventCurve, s: Settings) -> dict:
             if cache[key] > 0:
                 cache[key] -= 1
                 plans.append((v, "cache"))
+            elif pool > 0:
+                pool -= 1
+                plans.append((v, "pool"))
             else:
                 plans.append((v, "live"))
                 live_needed += 1
@@ -140,13 +172,18 @@ def simulate_event(catalog: Catalog, curve: EventCurve, s: Settings) -> dict:
         b_tot = Counter()
         for v, how in plans:
             bids = None
+            targeted = 1.08 if v.segments else 1.0
             if how == "cache":
-                bids = make_bundle(rng)
+                bids = make_bundle(rng, uplift=targeted)
                 b_tot["cache_hits"] += 1
+            elif how == "pool":
+                bids = make_bundle(rng)  # untargeted
+                b_tot["cache_hits"] += 1
+                b_tot["pool_hits"] += 1
             elif how == "live":
                 b_tot["live_calls"] += 1
                 if rng.random() < p_live:
-                    bids = make_bundle(rng)
+                    bids = make_bundle(rng, uplift=targeted)
                     b_tot["live_ok"] += 1
             d = eng.decide(household=v.household, segments=v.segments, metro=v.metro, pod_s=s.pod_s,
                            event_id=s.event_id, min_cpm_per_sec=0.3, now=now, bids=bids)
@@ -156,7 +193,7 @@ def simulate_event(catalog: Catalog, curve: EventCurve, s: Settings) -> dict:
             b_tot["programmatic_s"] += d["programmatic_s"]
             b_tot["cpm_total"] += d["cpm_total"]
         b_tot["bought"] = bought
-        b_tot["wasted"] = sum(cache.values())
+        b_tot["wasted"] = sum(cache.values()) + pool
         totals.update(b_tot)
         per_break.append({"t": b, "streams": actual_streams, **b_tot,
                           "paid_pct": 100.0 * b_tot["paid_s"] / max(1, b_tot["pod_s"])})
@@ -171,6 +208,7 @@ def simulate_event(catalog: Catalog, curve: EventCurve, s: Settings) -> dict:
         "cache_hits": totals["cache_hits"],
         "bought": totals["bought"],
         "waste_pct": 100.0 * totals["wasted"] / max(1, totals["bought"]),
+        "pool_hits": totals["pool_hits"],
         "pods": totals["pods"],
         "breaks": per_break,
     }
