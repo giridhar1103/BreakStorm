@@ -43,8 +43,18 @@ def wait_ready(url, seconds=5):
     raise SystemExit(f"{url} did not come up")
 
 
-def run_arm(args, prefetch, out_dir):
-    name = "prefetch" if prefetch else "live_only"
+ARMS = {
+    "live_only": None,
+    # The original plan: per-cohort buy at a 1.25 margin, no second look.
+    "prefetch": {"prefetch_pool": False, "prefetch_replan_s": 0},
+    # Pooled buy with a re-plan 5 seconds out.
+    "pooled_replan": {"prefetch_pool": True, "prefetch_replan_s": 5},
+    "pooled": {"prefetch_pool": True, "prefetch_replan_s": 0},
+}
+
+
+def run_arm(args, name, out_dir):
+    prefetch = ARMS[name] is not None
     procs = []
     try:
         procs.append(subprocess.Popen(
@@ -59,6 +69,8 @@ def run_arm(args, prefetch, out_dir):
         procs.append(subprocess.Popen(cmd, stderr=subprocess.DEVNULL))
         base = f"http://127.0.0.1:{args.port}"
         wait_ready(base + "/healthz")
+        if prefetch:
+            post(base + "/v1/admin/config", {**ARMS[name], "prefetch_safety": args.safety})
 
         curve = json.load(open(args.curve))
         pts = curve["points"]
@@ -147,6 +159,9 @@ def storm_slice(result):
         "live_failures": after["live_failures"] - before["live_failures"],
         "live_shed": after.get("live_shed", 0) - before.get("live_shed", 0),
         "cache_hits": after["cache_hits"] - before["cache_hits"],
+        "pool_hits": after.get("pool_hits", 0) - before.get("pool_hits", 0),
+        "bundles_bought": result["final_state"].get("prefetch_bundles", 0),
+        "bundles_unused": result["final_state"].get("cache_bundles", 0),
     }
 
 
@@ -166,22 +181,24 @@ def main():
     ap.add_argument("--lead", type=float, default=12)
     ap.add_argument("--deadline-ms", type=float, default=500)
     ap.add_argument("--event", default="evt-nfl-sun-late")
+    ap.add_argument("--safety", type=float, default=1.25)
+    ap.add_argument("--arms", default="live_only,prefetch,pooled_replan")
     args = ap.parse_args()
     os.makedirs(args.out, exist_ok=True)
 
     rows = {}
-    for prefetch in (False, True):
-        name = "prefetch" if prefetch else "live_only"
+    arms = args.arms.split(",")
+    for name in arms:
         print(f"running {name} ...", file=sys.stderr)
-        rows[name] = storm_slice(run_arm(args, prefetch, args.out))
+        rows[name] = storm_slice(run_arm(args, name, args.out))
 
     keys = ["pods", "paid_fill_pct", "slate_pct", "late_pods", "revenue_per_1k_pods", "worst_p99_ms", "live_calls",
-            "live_timeouts", "live_failures", "live_shed", "cache_hits"]
-    print(f"\n{'during the break':<22}{'live only':>14}{'prefetch':>14}")
+            "live_timeouts", "live_failures", "live_shed", "cache_hits", "pool_hits", "bundles_bought", "bundles_unused"]
+    print(f"\n{'during the break':<22}" + "".join(f"{a:>15}" for a in arms))
     for k in keys:
-        a, b = rows["live_only"][k], rows["prefetch"][k]
-        fmt = (lambda v: f"{v:.2f}") if isinstance(a, float) else str
-        print(f"{k:<22}{fmt(a):>14}{fmt(b):>14}")
+        vals = [rows[a].get(k, 0) for a in arms]
+        fmt = (lambda v: f"{v:.2f}") if isinstance(vals[0], float) else str
+        print(f"{k:<22}" + "".join(f"{fmt(v):>15}" for v in vals))
     json.dump(rows, open(os.path.join(args.out, "summary.json"), "w"), indent=1)
 
 
